@@ -99,6 +99,7 @@ export interface DriverProfile {
   id: string;
   name: string;
   phone: string;
+  email?: string;
   photo: string;
   vehicleType: VehicleType;
   vehiclePlate: string;

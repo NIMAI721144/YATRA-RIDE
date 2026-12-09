@@ -502,4 +502,291 @@ describe('YATRA Server Access Control & Authorization Regression Suite', () => {
     const afterLogout = await apiJson(baseUrl, '/api/user/state', { token: userToken });
     assert.equal(afterLogout.status, 401);
   });
+
+  test('Enforces Email Code login, email registration, and cross-role/channel OTP isolation', async () => {
+    // 1. Invalid email format is rejected (400)
+    const invalidEmailReq = await apiJson(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: { identifier: 'not-an-email', role: 'user', channel: 'email' },
+    });
+    assert.equal(invalidEmailReq.status, 400);
+
+    // 2. Non-admin role cannot request Admin Email OTP (403); invalid admin email rejected (400)
+    const nonAdminEmailReq = await apiJson(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: { identifier: 'admin@yatra', role: 'user', channel: 'email', otpEmail: 'ops.admin@yatra.in' },
+    });
+    assert.equal(nonAdminEmailReq.status, 403);
+
+    const badAdminOtpEmailReq = await apiJson(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: { identifier: 'admin@yatra', role: 'admin', channel: 'email', otpEmail: 'bad-email' },
+    });
+    assert.equal(badAdminOtpEmailReq.status, 400);
+
+    // Admin requests Email OTP and logs in with passcode (cross-role verify-otp fails; wrong passcode fails; binds email)
+    const adminEmailOtpReq = await apiJson<{ demoOtp?: string; channel?: string; maskedTarget?: string }>(
+      baseUrl,
+      '/api/auth/request-otp',
+      {
+        method: 'POST',
+        body: { identifier: 'admin@yatra', role: 'admin', channel: 'email', otpEmail: 'ops.admin@yatra.in' },
+      }
+    );
+    assert.equal(adminEmailOtpReq.status, 200);
+    assert.equal(adminEmailOtpReq.data.channel, 'email');
+    assert.ok(adminEmailOtpReq.data.demoOtp);
+
+    const userRedeemAdminOtp = await apiJson(baseUrl, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: { identifier: 'ops.admin@yatra.in', role: 'user', channel: 'email', otp: adminEmailOtpReq.data.demoOtp },
+    });
+    assert.equal(userRedeemAdminOtp.status, 401);
+
+    const wrongPassAdminEmail = await apiJson(baseUrl, '/api/auth/admin/login', {
+      method: 'POST',
+      body: { email: 'admin@yatra', passcode: 'wrong-pass', otp: adminEmailOtpReq.data.demoOtp },
+    });
+    assert.equal(wrongPassAdminEmail.status, 401);
+
+    const freshAdminEmailOtp = await apiJson<{ demoOtp?: string }>(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: { identifier: 'admin@yatra', role: 'admin', channel: 'email', otpEmail: 'ops.admin@yatra.in' },
+    });
+    assert.equal(freshAdminEmailOtp.status, 200);
+    assert.ok(freshAdminEmailOtp.data.demoOtp);
+
+    const adminEmailLogin = await apiJson<{ token?: string; role?: string }>(baseUrl, '/api/auth/admin/login', {
+      method: 'POST',
+      body: { email: 'admin@yatra', passcode: 'yatra-sec-99', otp: freshAdminEmailOtp.data.demoOtp },
+    });
+    assert.equal(adminEmailLogin.status, 200);
+    assert.equal(adminEmailLogin.data.role, 'admin');
+    assert.ok(adminEmailLogin.data.token);
+    assert.equal((await apiJson(baseUrl, '/api/admin/state', { token: adminEmailLogin.data.token! })).status, 200);
+
+    // Bound Admin OTP email cannot be hijacked via bootstrap otpEmail param on subsequent requests
+    const hijackedEmailOtp = await apiJson<{ maskedTarget?: string; demoOtp?: string }>(
+      baseUrl,
+      '/api/auth/request-otp',
+      {
+        method: 'POST',
+        body: { identifier: 'ops.admin@yatra.in', role: 'admin', channel: 'email', otpEmail: 'attacker@evil.test' },
+      }
+    );
+    assert.equal(hijackedEmailOtp.status, 200);
+    assert.ok(hijackedEmailOtp.data.maskedTarget?.endsWith('@yatra.in'));
+
+    // Single-use replay of Admin Email OTP is rejected
+    const replayAdminEmailLogin = await apiJson(baseUrl, '/api/auth/admin/login', {
+      method: 'POST',
+      body: { email: 'admin@yatra', passcode: 'yatra-sec-99', otp: freshAdminEmailOtp.data.demoOtp },
+    });
+    assert.equal(replayAdminEmailLogin.status, 401);
+
+    // 3. Unregistered email login is denied (404)
+    const unknownEmailReq = await apiJson(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: { identifier: 'nobody@example.com', role: 'user', channel: 'email' },
+    });
+    assert.equal(unknownEmailReq.status, 404);
+
+    // 4. Seeded Rider Email Code login + cross-role replay blocked
+    const riderOtpReq = await apiJson<{ demoOtp?: string; channel?: string; maskedTarget?: string }>(
+      baseUrl,
+      '/api/auth/request-otp',
+      {
+        method: 'POST',
+        body: { identifier: 'ananya.sen@example.com', role: 'user', channel: 'email' },
+      }
+    );
+    assert.equal(riderOtpReq.status, 200);
+    assert.equal(riderOtpReq.data.channel, 'email');
+    assert.ok(riderOtpReq.data.demoOtp);
+
+    const crossRoleAttempt = await apiJson(baseUrl, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'ananya.sen@example.com',
+        role: 'driver',
+        channel: 'email',
+        otp: riderOtpReq.data.demoOtp,
+      },
+    });
+    assert.equal(crossRoleAttempt.status, 401);
+
+    const riderVerify = await apiJson<{ token?: string; role?: string }>(baseUrl, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'ananya.sen@example.com',
+        role: 'user',
+        channel: 'email',
+        otp: riderOtpReq.data.demoOtp,
+      },
+    });
+    assert.equal(riderVerify.status, 200);
+    assert.equal(riderVerify.data.role, 'user');
+    assert.ok(riderVerify.data.token);
+
+    // Replay of single-use email OTP fails
+    const replayAttempt = await apiJson(baseUrl, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'ananya.sen@example.com',
+        role: 'user',
+        channel: 'email',
+        otp: riderOtpReq.data.demoOtp,
+      },
+    });
+    assert.equal(replayAttempt.status, 401);
+
+    // 5. Seeded Captain Email Code login
+    const captainOtpReq = await apiJson<{ demoOtp?: string }>(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: { identifier: 'rohan.das@yatra.in', role: 'driver', channel: 'email' },
+    });
+    assert.equal(captainOtpReq.status, 200);
+    assert.ok(captainOtpReq.data.demoOtp);
+
+    const captainVerify = await apiJson<{ token?: string; role?: string }>(baseUrl, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'rohan.das@yatra.in',
+        role: 'driver',
+        channel: 'email',
+        otp: captainOtpReq.data.demoOtp,
+      },
+    });
+    assert.equal(captainVerify.status, 200);
+    assert.equal(captainVerify.data.role, 'driver');
+    const drvState = await apiJson(baseUrl, '/api/driver/state', { token: captainVerify.data.token! });
+    assert.equal(drvState.status, 200);
+
+    // 6. Rider email registration without verified email OTP fails (401); duplicate email fails (409)
+    const noOtpUserReg = await apiJson(baseUrl, '/api/auth/user/register', {
+      method: 'POST',
+      body: {
+        name: 'Email Rider',
+        email: 'email.rider1@example.com',
+        verificationChannel: 'email',
+      },
+    });
+    assert.equal(noOtpUserReg.status, 401);
+
+    const dupUserEmailOtp = await apiJson(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'ananya.sen@example.com',
+        role: 'user',
+        purpose: 'register_user',
+        channel: 'email',
+      },
+    });
+    assert.equal(dupUserEmailOtp.status, 409);
+
+    // Register two phone-less email-verified Riders and verify ride isolation between them
+    const regUser1Otp = await apiJson<{ demoOtp?: string }>(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'email.rider1@example.com',
+        role: 'user',
+        purpose: 'register_user',
+        channel: 'email',
+      },
+    });
+    assert.equal(regUser1Otp.status, 200);
+
+    const regUser1 = await apiJson<{ token?: string }>(baseUrl, '/api/auth/user/register', {
+      method: 'POST',
+      body: {
+        name: 'Email Rider One',
+        email: 'email.rider1@example.com',
+        phone: '',
+        verificationChannel: 'email',
+        otp: regUser1Otp.data.demoOtp,
+        areaName: 'Salt Lake, Kolkata',
+      },
+    });
+    assert.equal(regUser1.status, 200);
+    assert.ok(regUser1.data.token);
+
+    const regUser2Otp = await apiJson<{ demoOtp?: string }>(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'email.rider2@example.com',
+        role: 'user',
+        purpose: 'register_user',
+        channel: 'email',
+      },
+    });
+    assert.equal(regUser2Otp.status, 200);
+
+    const regUser2 = await apiJson<{ token?: string }>(baseUrl, '/api/auth/user/register', {
+      method: 'POST',
+      body: {
+        name: 'Email Rider Two',
+        email: 'email.rider2@example.com',
+        phone: '',
+        verificationChannel: 'email',
+        otp: regUser2Otp.data.demoOtp,
+      },
+    });
+    assert.equal(regUser2.status, 200);
+    assert.ok(regUser2.data.token);
+
+    const booked = await apiJson(baseUrl, '/api/user/rides/book', {
+      method: 'POST',
+      token: regUser1.data.token!,
+      body: {
+        vehicleType: 'bike',
+        paymentMethod: 'cash',
+        pickup: { lat: 22.5797, lng: 88.4317, label: 'Salt Lake Sec V' },
+        drop: { lat: 22.5671, lng: 88.3588, label: 'Esplanade' },
+      },
+    });
+    assert.equal(booked.status, 200);
+
+    const rider2State = await apiJson<{ activeRide?: unknown }>(baseUrl, '/api/user/state', {
+      token: regUser2.data.token!,
+    });
+    assert.equal(rider2State.status, 200);
+    assert.equal(rider2State.data.activeRide, null);
+
+    // 7. Captain registration via Email Code
+    const regCapOtp = await apiJson<{ demoOtp?: string }>(baseUrl, '/api/auth/request-otp', {
+      method: 'POST',
+      body: {
+        identifier: 'email.captain1@yatra.in',
+        role: 'driver',
+        purpose: 'register_driver',
+        channel: 'email',
+      },
+    });
+    assert.equal(regCapOtp.status, 200);
+
+    const regCap = await apiJson<{ token?: string; needsKyc?: boolean }>(baseUrl, '/api/auth/driver/register', {
+      method: 'POST',
+      body: {
+        name: 'Email Captain One',
+        email: 'email.captain1@yatra.in',
+        phone: '',
+        verificationChannel: 'email',
+        otp: regCapOtp.data.demoOtp,
+        vehicleType: 'bike',
+        vehicleName: 'Honda Shine',
+        vehiclePlate: 'WB-12-E-9001',
+        areaName: 'Howrah, West Bengal',
+      },
+    });
+    assert.equal(regCap.status, 200);
+    assert.equal(regCap.data.needsKyc, true);
+    assert.ok(regCap.data.token);
+
+    const capState = await apiJson<{ driver?: { email?: string } }>(baseUrl, '/api/driver/state', {
+      token: regCap.data.token!,
+    });
+    assert.equal(capState.status, 200);
+    assert.equal(capState.data.driver?.email, 'email.captain1@yatra.in');
+  });
 });
+

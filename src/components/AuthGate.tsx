@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { LocateFixed, MessageSquare, ShieldCheck, Smartphone, UserCheck } from 'lucide-react';
+import { LocateFixed, Mail, MessageSquare, ShieldCheck, Smartphone, UserCheck } from 'lucide-react';
 import { INDIA_LOCATIONS } from '../data/indiaLocations';
 import { t } from '../i18n';
 import type { AppLang, PortalRole } from '../types';
@@ -13,9 +13,12 @@ interface WhatsAppOtpPublicStatus {
   otpCodeLength: 4 | 6;
   otpExpiryMinutes: number;
   cloudApiConnected: boolean;
+  emailOtpEnabled?: boolean;
+  emailDeliveryConfigured?: boolean;
   googleSignInEnabled?: boolean;
   businessNumber: string;
   adminPhoneConfigured: boolean;
+  adminEmailConfigured?: boolean;
   templateConfigured: boolean;
 }
 
@@ -33,11 +36,17 @@ export function AuthGate({
   onAuthenticated,
 }: AuthGateProps) {
   const { signInWithGoogle } = useFirebase();
+  const [loginChannel, setLoginChannel] = useState<'whatsapp' | 'email'>('whatsapp');
+  const [adminLoginChannel, setAdminLoginChannel] = useState<'whatsapp' | 'email'>('whatsapp');
   const [phone, setPhone] = useState(
     selectedRole === 'driver' ? '+91 98312 77801' : '+91 98301 44512'
   );
+  const [emailInput, setEmailInput] = useState(
+    selectedRole === 'driver' ? 'rohan.das@yatra.in' : 'ananya.sen@example.com'
+  );
   const [adminEmail, setAdminEmail] = useState('admin@yatra');
   const [adminWhatsappPhone, setAdminWhatsappPhone] = useState('+91 98300 00112');
+  const [adminOtpEmail, setAdminOtpEmail] = useState('admin@yatra.in');
   const [adminPasscode, setAdminPasscode] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [demoOtp, setDemoOtp] = useState<string | null>(null);
@@ -45,6 +54,7 @@ export function AuthGate({
   const [otpLength, setOtpLength] = useState<4 | 6>(6);
   const [whatsappOtpStatus, setWhatsappOtpStatus] = useState<WhatsAppOtpPublicStatus | null>(null);
   const [otpDeliveryInfo, setOtpDeliveryInfo] = useState<{
+    channel?: 'whatsapp' | 'email';
     maskedTarget?: string;
     relayPreview?: boolean;
     businessNumber?: string;
@@ -55,8 +65,10 @@ export function AuthGate({
   const [resendCooldownSec, setResendCooldownSec] = useState(0);
   const [adminMode, setAdminMode] = useState<'env' | 'claimed' | 'first-run-claim'>('first-run-claim');
   const [driverAuthMode, setDriverAuthMode] = useState<'login' | 'register'>('login');
+  const [drvRegChannel, setDrvRegChannel] = useState<'whatsapp' | 'email'>('whatsapp');
   const [regName, setRegName] = useState('');
   const [regPhone, setRegPhone] = useState('');
+  const [drvRegEmail, setDrvRegEmail] = useState('');
   const [regArea, setRegArea] = useState('Kolkata, West Bengal');
   const [regGender, setRegGender] = useState<'M' | 'F'>('M');
   const [regVehicleType, setRegVehicleType] = useState<'bike' | 'toto' | 'car'>('bike');
@@ -71,6 +83,7 @@ export function AuthGate({
     areaName: string;
   } | null>(null);
   const [userAuthMode, setUserAuthMode] = useState<'login' | 'register'>('login');
+  const [userRegChannel, setUserRegChannel] = useState<'whatsapp' | 'email'>('whatsapp');
   const [userRegName, setUserRegName] = useState('');
   const [userRegPhone, setUserRegPhone] = useState('');
   const [userRegEmail, setUserRegEmail] = useState('');
@@ -80,6 +93,7 @@ export function AuthGate({
   const [userRegOtpSent, setUserRegOtpSent] = useState(false);
   const [userRegDemoOtp, setUserRegDemoOtp] = useState<string | null>(null);
   const [userRegOtpInfo, setUserRegOtpInfo] = useState<{
+    channel?: 'whatsapp' | 'email';
     maskedTarget?: string;
     relayPreview?: boolean;
     expiryMinutes: number;
@@ -88,6 +102,7 @@ export function AuthGate({
   const [drvRegOtpSent, setDrvRegOtpSent] = useState(false);
   const [drvRegDemoOtp, setDrvRegDemoOtp] = useState<string | null>(null);
   const [drvRegOtpInfo, setDrvRegOtpInfo] = useState<{
+    channel?: 'whatsapp' | 'email';
     maskedTarget?: string;
     relayPreview?: boolean;
     expiryMinutes: number;
@@ -163,8 +178,17 @@ export function AuthGate({
     setOtpInput('');
     setOtpDeliveryInfo(null);
     setResendCooldownSec(0);
-    if (selectedRole === 'driver') setPhone('+91 98312 77801');
-    if (selectedRole === 'user') setPhone('+91 98301 44512');
+    if (selectedRole === 'driver') {
+      setPhone('+91 98312 77801');
+      setEmailInput('rohan.das@yatra.in');
+    }
+    if (selectedRole === 'user') {
+      setPhone('+91 98301 44512');
+      setEmailInput('ananya.sen@example.com');
+    }
+    if (selectedRole === 'admin') {
+      setLoginChannel('whatsapp');
+    }
   }, [selectedRole]);
 
   useEffect(() => {
@@ -208,22 +232,37 @@ export function AuthGate({
     setError(null);
     setBusy(true);
     try {
-      const identifier = selectedRole === 'admin' ? adminEmail.trim() : phone.trim();
       const isDemoAdminReq = selectedRole === 'admin' && useDemoOtp;
+      const activeChannel = isDemoAdminReq
+        ? 'whatsapp'
+        : selectedRole === 'admin'
+          ? adminLoginChannel
+          : loginChannel;
+      const identifier =
+        selectedRole === 'admin'
+          ? adminEmail.trim()
+          : activeChannel === 'email'
+            ? emailInput.trim()
+            : phone.trim();
       const res = await fetch('/api/auth/request-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier,
           role: selectedRole,
+          channel: activeChannel,
           ...(isDemoAdminReq ? { useDemoOtp: true } : {}),
-          ...(selectedRole === 'admin' && !whatsappOtpStatus?.adminPhoneConfigured
+          ...(selectedRole === 'admin' && activeChannel === 'whatsapp' && !whatsappOtpStatus?.adminPhoneConfigured
             ? { whatsappPhone: adminWhatsappPhone.trim() }
+            : {}),
+          ...(selectedRole === 'admin' && activeChannel === 'email' && !whatsappOtpStatus?.adminEmailConfigured
+            ? { otpEmail: adminOtpEmail.trim() }
             : {}),
         }),
       });
       const data = (await res.json()) as {
         sent?: boolean;
+        channel?: 'whatsapp' | 'email';
         deliveryStatus?: string;
         otpLength?: 4 | 6;
         expiryMinutes?: number;
@@ -236,7 +275,7 @@ export function AuthGate({
         error?: string;
       };
       if (!res.ok) {
-        setError(data.error || 'Failed to send WhatsApp OTP.');
+        setError(data.error || `Failed to send ${activeChannel === 'email' ? 'email verification code' : 'WhatsApp OTP'}.`);
         return;
       }
       setOtpSent(true);
@@ -246,6 +285,7 @@ export function AuthGate({
         setOtpLength(data.otpLength);
       }
       setOtpDeliveryInfo({
+        channel: data.channel ?? activeChannel,
         maskedTarget: data.maskedTarget,
         relayPreview: data.relayPreview,
         businessNumber: data.businessNumber,
@@ -255,7 +295,7 @@ export function AuthGate({
       });
       setResendCooldownSec(isDemoAdminReq ? 0 : 30);
     } catch {
-      setError('Network error requesting WhatsApp OTP.');
+      setError('Network error requesting verification code.');
     } finally {
       setBusy(false);
     }
@@ -270,7 +310,8 @@ export function AuthGate({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           role: selectedRole,
-          identifier: phone.trim(),
+          channel: loginChannel,
+          identifier: loginChannel === 'email' ? emailInput.trim() : phone.trim(),
           otp: otpInput.trim(),
           lat: detectedLiveArea?.lat,
           lng: detectedLiveArea?.lng,
@@ -279,12 +320,12 @@ export function AuthGate({
       });
       const data = (await res.json()) as { token?: string; name?: string; error?: string };
       if (!res.ok || !data.token) {
-        setError(data.error || 'OTP verification failed.');
+        setError(data.error || 'Verification failed.');
         return;
       }
       onAuthenticated(selectedRole, data.token, data.name || 'YATRA Member');
     } catch {
-      setError('Network error verifying OTP.');
+      setError('Network error verifying code.');
     } finally {
       setBusy(false);
     }
@@ -324,7 +365,15 @@ export function AuthGate({
   };
 
   const handleRequestRegistrationOtp = async (purpose: 'register_user' | 'register_driver') => {
-    const targetPhone = purpose === 'register_driver' ? regPhone.trim() : userRegPhone.trim();
+    const channel = purpose === 'register_driver' ? drvRegChannel : userRegChannel;
+    const targetIdentifier =
+      purpose === 'register_driver'
+        ? channel === 'email'
+          ? drvRegEmail.trim()
+          : regPhone.trim()
+        : channel === 'email'
+          ? userRegEmail.trim()
+          : userRegPhone.trim();
     setError(null);
     setBusy(true);
     try {
@@ -332,13 +381,15 @@ export function AuthGate({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          identifier: targetPhone,
+          identifier: targetIdentifier,
           role: purpose === 'register_driver' ? 'driver' : 'user',
           purpose,
+          channel,
         }),
       });
       const data = (await res.json()) as {
         sent?: boolean;
+        channel?: 'whatsapp' | 'email';
         otpLength?: 4 | 6;
         expiryMinutes?: number;
         maskedTarget?: string;
@@ -347,13 +398,14 @@ export function AuthGate({
         error?: string;
       };
       if (!res.ok) {
-        setError(data.error || 'Failed to send registration WhatsApp OTP.');
+        setError(data.error || `Failed to send registration ${channel === 'email' ? 'email code' : 'WhatsApp OTP'}.`);
         return;
       }
       if (data.otpLength === 4 || data.otpLength === 6) {
         setOtpLength(data.otpLength);
       }
       const info = {
+        channel: data.channel ?? channel,
         maskedTarget: data.maskedTarget,
         relayPreview: data.relayPreview,
         expiryMinutes: data.expiryMinutes ?? whatsappOtpStatus?.otpExpiryMinutes ?? 5,
@@ -371,7 +423,7 @@ export function AuthGate({
       }
       setRegResendCooldownSec(30);
     } catch {
-      setError('Network error requesting registration WhatsApp OTP.');
+      setError('Network error requesting registration verification code.');
     } finally {
       setBusy(false);
     }
@@ -387,6 +439,8 @@ export function AuthGate({
         body: JSON.stringify({
           name: regName.trim(),
           phone: regPhone.trim(),
+          email: drvRegEmail.trim(),
+          verificationChannel: drvRegChannel,
           otp: drvRegOtp.trim(),
           areaName: regArea.trim(),
           lat: regCoords?.lat,
@@ -422,6 +476,7 @@ export function AuthGate({
           phone: userRegPhone.trim(),
           otp: userRegOtp.trim(),
           email: userRegEmail.trim(),
+          verificationChannel: userRegChannel,
           areaName: userRegArea.trim(),
           lat: userRegCoords?.lat,
           lng: userRegCoords?.lng,
@@ -666,6 +721,55 @@ export function AuthGate({
 
                 {selectedRole === 'user' && userAuthMode === 'register' ? (
                   <div className="space-y-3 text-xs">
+                    {/* Verification channel toggle: WhatsApp OTP vs Email Code */}
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {t(lang, 'verifyWithLabel')}
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setUserRegChannel('whatsapp');
+                            setUserRegOtpSent(false);
+                            setUserRegOtp('');
+                            setUserRegDemoOtp(null);
+                            setUserRegOtpInfo(null);
+                            setRegResendCooldownSec(0);
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                            userRegChannel === 'whatsapp'
+                              ? 'bg-[#1fb858] text-white shadow-sm'
+                              : 'bg-white text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <MessageSquare className="h-3 w-3" />
+                          <span>{t(lang, 'authChannelWhatsapp')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setUserRegChannel('email');
+                            setUserRegOtpSent(false);
+                            setUserRegOtp('');
+                            setUserRegDemoOtp(null);
+                            setUserRegOtpInfo(null);
+                            setRegResendCooldownSec(0);
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                            userRegChannel === 'email'
+                              ? 'bg-[#0F2A5F] text-white shadow-sm'
+                              : 'bg-white text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Mail className="h-3 w-3" />
+                          <span>{t(lang, 'authChannelEmail')}</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block font-semibold text-slate-700">
@@ -679,45 +783,95 @@ export function AuthGate({
                           className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
                         />
                       </div>
-                      <div>
-                        <label className="mb-1 block font-semibold text-slate-700">
-                          {t(lang, 'mobileNumber')}
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={userRegPhone}
-                            onChange={(e) => {
-                              setUserRegPhone(e.target.value);
-                              if (userRegOtpSent) {
-                                setUserRegOtpSent(false);
-                                setUserRegOtp('');
-                                setUserRegDemoOtp(null);
-                              }
-                            }}
-                            placeholder="+91 98300 77889"
-                            className="h-10 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
-                          />
-                          {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && (
-                            <button
-                              type="button"
-                              disabled={busy || !userRegPhone.trim()}
-                              onClick={() => void handleRequestRegistrationOtp('register_user')}
-                              className="h-10 rounded-lg bg-[#1fb858] px-3 text-[11px] font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
-                            >
-                              {t(lang, 'sendWhatsappOtp')}
-                            </button>
-                          )}
+                      {userRegChannel === 'whatsapp' ? (
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-700">
+                            {t(lang, 'mobileNumber')}
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={userRegPhone}
+                              onChange={(e) => {
+                                setUserRegPhone(e.target.value);
+                                if (userRegOtpSent) {
+                                  setUserRegOtpSent(false);
+                                  setUserRegOtp('');
+                                  setUserRegDemoOtp(null);
+                                }
+                              }}
+                              placeholder="+91 98300 77889"
+                              className="h-10 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                            />
+                            {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && (
+                              <button
+                                type="button"
+                                disabled={busy || !userRegPhone.trim()}
+                                onClick={() => void handleRequestRegistrationOtp('register_user')}
+                                className="h-10 rounded-lg bg-[#1fb858] px-3 text-[11px] font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                {t(lang, 'sendWhatsappOtp')}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-700">
+                            {t(lang, 'emailAddressLabel')}
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="email"
+                              value={userRegEmail}
+                              onChange={(e) => {
+                                setUserRegEmail(e.target.value);
+                                if (userRegOtpSent) {
+                                  setUserRegOtpSent(false);
+                                  setUserRegOtp('');
+                                  setUserRegDemoOtp(null);
+                                }
+                              }}
+                              placeholder="rahul@example.com"
+                              className="h-10 flex-1 rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                            />
+                            {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && (
+                              <button
+                                type="button"
+                                disabled={busy || !userRegEmail.trim()}
+                                onClick={() => void handleRequestRegistrationOtp('register_user')}
+                                className="h-10 rounded-lg bg-[#0F2A5F] px-3 text-[11px] font-bold text-white transition-colors hover:bg-[#16387A] disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                {t(lang, 'sendEmailCode')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && userRegOtpSent && (
-                      <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-emerald-900">
+                      <div
+                        className={`space-y-2.5 rounded-xl border p-3 ${
+                          userRegOtpInfo?.channel === 'email'
+                            ? 'border-blue-200 bg-blue-50/70'
+                            : 'border-emerald-200 bg-emerald-50/70'
+                        }`}
+                      >
+                        <div
+                          className={`flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold ${
+                            userRegOtpInfo?.channel === 'email' ? 'text-blue-950' : 'text-emerald-900'
+                          }`}
+                        >
                           <span className="inline-flex items-center gap-1.5">
-                            <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
-                            {t(lang, 'whatsappOtpSentNotice')}
+                            {userRegOtpInfo?.channel === 'email' ? (
+                              <Mail className="h-3.5 w-3.5 text-[#0F2A5F]" />
+                            ) : (
+                              <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
+                            )}
+                            {userRegOtpInfo?.channel === 'email'
+                              ? t(lang, 'emailCodeSentNotice')
+                              : t(lang, 'whatsappOtpSentNotice')}
                           </span>
                           {userRegOtpInfo?.maskedTarget && (
                             <span className="font-mono">{userRegOtpInfo.maskedTarget}</span>
@@ -725,7 +879,11 @@ export function AuthGate({
                         </div>
                         {userRegDemoOtp && (
                           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-700">
-                            <span>{t(lang, 'whatsappOtpRelayNote')}</span>
+                            <span>
+                              {userRegOtpInfo?.channel === 'email'
+                                ? t(lang, 'emailCodeRelayNote')
+                                : t(lang, 'whatsappOtpRelayNote')}
+                            </span>
                             <button
                               type="button"
                               onClick={() => setUserRegOtp(userRegDemoOtp)}
@@ -745,7 +903,9 @@ export function AuthGate({
                             onClick={() => void handleRequestRegistrationOtp('register_user')}
                             className="text-[11px] font-semibold text-[#0F2A5F] underline disabled:text-slate-400 disabled:no-underline"
                           >
-                            {t(lang, 'resendWhatsappOtp')}
+                            {userRegOtpInfo?.channel === 'email'
+                              ? t(lang, 'resendEmailCode')
+                              : t(lang, 'resendWhatsappOtp')}
                             {regResendCooldownSec > 0 ? ` (${regResendCooldownSec}s)` : ''}
                           </button>
                         </div>
@@ -762,18 +922,33 @@ export function AuthGate({
                     )}
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div>
-                        <label className="mb-1 block font-semibold text-slate-700">
-                          {t(lang, 'emailOptionalLabel')}
-                        </label>
-                        <input
-                          type="email"
-                          value={userRegEmail}
-                          onChange={(e) => setUserRegEmail(e.target.value)}
-                          placeholder="rahul@example.com"
-                          className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
-                        />
-                      </div>
+                      {userRegChannel === 'whatsapp' ? (
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-700">
+                            {t(lang, 'emailOptionalLabel')}
+                          </label>
+                          <input
+                            type="email"
+                            value={userRegEmail}
+                            onChange={(e) => setUserRegEmail(e.target.value)}
+                            placeholder="rahul@example.com"
+                            className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-700">
+                            {t(lang, 'mobileOptionalLabel')}
+                          </label>
+                          <input
+                            type="text"
+                            value={userRegPhone}
+                            onChange={(e) => setUserRegPhone(e.target.value)}
+                            placeholder="+91 98300 77889"
+                            className="h-10 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                          />
+                        </div>
+                      )}
                       <div>
                         <div className="mb-1 flex items-center justify-between gap-2">
                           <label className="font-semibold text-slate-700">
@@ -850,8 +1025,10 @@ export function AuthGate({
                       onClick={() => void handleUserRegister()}
                       className="h-11 w-full rounded-lg bg-[#0F2A5F] px-4 text-sm font-bold text-white transition-colors hover:bg-[#16387A] disabled:opacity-50"
                     >
-                                          {(whatsappOtpStatus?.requireRegistrationOtp ?? true)
-                        ? t(lang, 'verifyAndRegisterUser')
+                      {(whatsappOtpStatus?.requireRegistrationOtp ?? true)
+                        ? userRegChannel === 'email'
+                          ? t(lang, 'verifyEmailAndRegisterUser')
+                          : t(lang, 'verifyAndRegisterUser')
                         : t(lang, 'registerUserCta')}
                     </button>
 
@@ -871,6 +1048,55 @@ export function AuthGate({
                   </div>
                 ) : selectedRole === 'driver' && driverAuthMode === 'register' ? (
                   <div className="space-y-3 text-xs">
+                    {/* Verification channel toggle: WhatsApp OTP vs Email Code */}
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {t(lang, 'verifyWithLabel')}
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setDrvRegChannel('whatsapp');
+                            setDrvRegOtpSent(false);
+                            setDrvRegOtp('');
+                            setDrvRegDemoOtp(null);
+                            setDrvRegOtpInfo(null);
+                            setRegResendCooldownSec(0);
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                            drvRegChannel === 'whatsapp'
+                              ? 'bg-[#1fb858] text-white shadow-sm'
+                              : 'bg-white text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <MessageSquare className="h-3 w-3" />
+                          <span>{t(lang, 'authChannelWhatsapp')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setDrvRegChannel('email');
+                            setDrvRegOtpSent(false);
+                            setDrvRegOtp('');
+                            setDrvRegDemoOtp(null);
+                            setDrvRegOtpInfo(null);
+                            setRegResendCooldownSec(0);
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                            drvRegChannel === 'email'
+                              ? 'bg-[#0F2A5F] text-white shadow-sm'
+                              : 'bg-white text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Mail className="h-3 w-3" />
+                          <span>{t(lang, 'authChannelEmail')}</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block font-semibold text-slate-700">
@@ -884,45 +1110,123 @@ export function AuthGate({
                           className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
                         />
                       </div>
-                      <div>
-                        <label className="mb-1 block font-semibold text-slate-700">
-                          {t(lang, 'mobileNumber')}
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={regPhone}
-                            onChange={(e) => {
-                              setRegPhone(e.target.value);
-                              if (drvRegOtpSent) {
-                                setDrvRegOtpSent(false);
-                                setDrvRegOtp('');
-                                setDrvRegDemoOtp(null);
-                              }
-                            }}
-                            placeholder="+91 98300 11223"
-                            className="h-10 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
-                          />
-                          {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && (
-                            <button
-                              type="button"
-                              disabled={busy || !regPhone.trim()}
-                              onClick={() => void handleRequestRegistrationOtp('register_driver')}
-                              className="h-10 rounded-lg bg-[#1fb858] px-3 text-[11px] font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
-                            >
-                              {t(lang, 'sendWhatsappOtp')}
-                            </button>
-                          )}
+                      {drvRegChannel === 'whatsapp' ? (
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-700">
+                            {t(lang, 'mobileNumber')}
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={regPhone}
+                              onChange={(e) => {
+                                setRegPhone(e.target.value);
+                                if (drvRegOtpSent) {
+                                  setDrvRegOtpSent(false);
+                                  setDrvRegOtp('');
+                                  setDrvRegDemoOtp(null);
+                                }
+                              }}
+                              placeholder="+91 98300 11223"
+                              className="h-10 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                            />
+                            {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && (
+                              <button
+                                type="button"
+                                disabled={busy || !regPhone.trim()}
+                                onClick={() => void handleRequestRegistrationOtp('register_driver')}
+                                className="h-10 rounded-lg bg-[#1fb858] px-3 text-[11px] font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                {t(lang, 'sendWhatsappOtp')}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div>
+                          <label className="mb-1 block font-semibold text-slate-700">
+                            {t(lang, 'emailAddressLabel')}
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="email"
+                              value={drvRegEmail}
+                              onChange={(e) => {
+                                setDrvRegEmail(e.target.value);
+                                if (drvRegOtpSent) {
+                                  setDrvRegOtpSent(false);
+                                  setDrvRegOtp('');
+                                  setDrvRegDemoOtp(null);
+                                }
+                              }}
+                              placeholder="captain@example.com"
+                              className="h-10 flex-1 rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                            />
+                            {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && (
+                              <button
+                                type="button"
+                                disabled={busy || !drvRegEmail.trim()}
+                                onClick={() => void handleRequestRegistrationOtp('register_driver')}
+                                className="h-10 rounded-lg bg-[#0F2A5F] px-3 text-[11px] font-bold text-white transition-colors hover:bg-[#16387A] disabled:opacity-50 whitespace-nowrap shrink-0"
+                              >
+                                {t(lang, 'sendEmailCode')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
+                    {drvRegChannel === 'email' ? (
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-700">
+                          {t(lang, 'mobileOptionalLabel')}
+                        </label>
+                        <input
+                          type="text"
+                          value={regPhone}
+                          onChange={(e) => setRegPhone(e.target.value)}
+                          placeholder="+91 98300 11223"
+                          className="h-10 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="mb-1 block font-semibold text-slate-700">
+                          {t(lang, 'emailOptionalLabel')}
+                        </label>
+                        <input
+                          type="email"
+                          value={drvRegEmail}
+                          onChange={(e) => setDrvRegEmail(e.target.value)}
+                          placeholder="captain@example.com"
+                          className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                        />
+                      </div>
+                    )}
+
                     {(whatsappOtpStatus?.requireRegistrationOtp ?? true) && drvRegOtpSent && (
-                      <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-emerald-900">
+                      <div
+                        className={`space-y-2.5 rounded-xl border p-3 ${
+                          drvRegOtpInfo?.channel === 'email'
+                            ? 'border-blue-200 bg-blue-50/70'
+                            : 'border-emerald-200 bg-emerald-50/70'
+                        }`}
+                      >
+                        <div
+                          className={`flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold ${
+                            drvRegOtpInfo?.channel === 'email' ? 'text-blue-950' : 'text-emerald-900'
+                          }`}
+                        >
                           <span className="inline-flex items-center gap-1.5">
-                            <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
-                            {t(lang, 'whatsappOtpSentNotice')}
+                            {drvRegOtpInfo?.channel === 'email' ? (
+                              <Mail className="h-3.5 w-3.5 text-[#0F2A5F]" />
+                            ) : (
+                              <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
+                            )}
+                            {drvRegOtpInfo?.channel === 'email'
+                              ? t(lang, 'emailCodeSentNotice')
+                              : t(lang, 'whatsappOtpSentNotice')}
                           </span>
                           {drvRegOtpInfo?.maskedTarget && (
                             <span className="font-mono">{drvRegOtpInfo.maskedTarget}</span>
@@ -930,7 +1234,11 @@ export function AuthGate({
                         </div>
                         {drvRegDemoOtp && (
                           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-700">
-                            <span>{t(lang, 'whatsappOtpRelayNote')}</span>
+                            <span>
+                              {drvRegOtpInfo?.channel === 'email'
+                                ? t(lang, 'emailCodeRelayNote')
+                                : t(lang, 'whatsappOtpRelayNote')}
+                            </span>
                             <button
                               type="button"
                               onClick={() => setDrvRegOtp(drvRegDemoOtp)}
@@ -950,7 +1258,9 @@ export function AuthGate({
                             onClick={() => void handleRequestRegistrationOtp('register_driver')}
                             className="text-[11px] font-semibold text-[#0F2A5F] underline disabled:text-slate-400 disabled:no-underline"
                           >
-                            {t(lang, 'resendWhatsappOtp')}
+                            {drvRegOtpInfo?.channel === 'email'
+                              ? t(lang, 'resendEmailCode')
+                              : t(lang, 'resendWhatsappOtp')}
                             {regResendCooldownSec > 0 ? ` (${regResendCooldownSec}s)` : ''}
                           </button>
                         </div>
@@ -1134,71 +1444,189 @@ export function AuthGate({
                       className="h-11 w-full rounded-lg bg-[#0F2A5F] px-4 text-sm font-bold text-white transition-colors hover:bg-[#16387A] disabled:opacity-50"
                     >
                       {(whatsappOtpStatus?.requireRegistrationOtp ?? true)
-                        ? t(lang, 'verifyAndRegisterDriver')
+                        ? drvRegChannel === 'email'
+                          ? t(lang, 'verifyEmailAndRegisterDriver')
+                          : t(lang, 'verifyAndRegisterDriver')
                         : t(lang, 'registerAndProceedKyc')}
                     </button>
                     <p className="text-[11px] font-medium text-emerald-700">{t(lang, 'rcNotRequired')}</p>
                   </div>
                 ) : (
                   <>
+                    {/* Login Verification Channel Selector: WhatsApp OTP vs Email Code */}
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {t(lang, 'verifyWithLabel')}
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setLoginChannel('whatsapp');
+                            setOtpSent(false);
+                            setDemoOtp(null);
+                            setOtpInput('');
+                            setOtpDeliveryInfo(null);
+                            setResendCooldownSec(0);
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                            loginChannel === 'whatsapp'
+                              ? 'bg-[#1fb858] text-white shadow-sm'
+                              : 'bg-white text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <MessageSquare className="h-3 w-3" />
+                          <span>{t(lang, 'authChannelWhatsapp')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setLoginChannel('email');
+                            setOtpSent(false);
+                            setDemoOtp(null);
+                            setOtpInput('');
+                            setOtpDeliveryInfo(null);
+                            setResendCooldownSec(0);
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                            loginChannel === 'email'
+                              ? 'bg-[#0F2A5F] text-white shadow-sm'
+                              : 'bg-white text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Mail className="h-3 w-3" />
+                          <span>{t(lang, 'authChannelEmail')}</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <div>
                       <div className="mb-1.5 flex items-center justify-between gap-2">
                         <label className="text-xs font-semibold text-slate-700">
-                          {t(lang, 'mobileNumber')}
+                          {loginChannel === 'email' ? t(lang, 'emailAddressLabel') : t(lang, 'mobileNumber')}
                         </label>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
-                          <MessageSquare className="h-3 w-3 text-[#1fb858]" />
-                          {t(lang, 'whatsappOtpChannelLabel')}
-                        </span>
+                        {loginChannel === 'email' ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#0F2A5F] border border-blue-200">
+                            <Mail className="h-3 w-3 text-[#0F2A5F]" />
+                            {t(lang, 'emailCodeChannelLabel')}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
+                            <MessageSquare className="h-3 w-3 text-[#1fb858]" />
+                            {t(lang, 'whatsappOtpChannelLabel')}
+                          </span>
+                        )}
                       </div>
                       <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          className="h-11 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
-                        />
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleRequestOtp()}
-                          className="h-11 rounded-lg bg-[#1fb858] px-4 text-xs font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
-                        >
-                          {t(lang, 'sendWhatsappOtp')}
-                        </button>
+                        {loginChannel === 'email' ? (
+                          <>
+                            <input
+                              type="email"
+                              value={emailInput}
+                              onChange={(e) => {
+                                setEmailInput(e.target.value);
+                                if (otpSent) {
+                                  setOtpSent(false);
+                                  setOtpInput('');
+                                  setDemoOtp(null);
+                                }
+                              }}
+                              placeholder={selectedRole === 'driver' ? 'rohan.das@yatra.in' : 'ananya.sen@example.com'}
+                              className="h-11 flex-1 rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy || !emailInput.trim()}
+                              onClick={() => void handleRequestOtp()}
+                              className="h-11 rounded-lg bg-[#0F2A5F] px-4 text-xs font-bold text-white transition-colors hover:bg-[#16387A] disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              {t(lang, 'sendEmailCode')}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <input
+                              type="text"
+                              value={phone}
+                              onChange={(e) => setPhone(e.target.value)}
+                              className="h-11 flex-1 rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleRequestOtp()}
+                              className="h-11 rounded-lg bg-[#1fb858] px-4 text-xs font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              {t(lang, 'sendWhatsappOtp')}
+                            </button>
+                          </>
+                        )}
                       </div>
-                      {whatsappOtpStatus?.businessNumber && (
+                      {loginChannel === 'email' ? (
+                        <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#0F2A5F]">
+                          <Mail className="h-3 w-3 shrink-0" />
+                          <span>
+                            {otpLength}-digit verification code sent to your registered email inbox
+                          </span>
+                        </p>
+                      ) : whatsappOtpStatus?.businessNumber ? (
                         <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-700">
                           <MessageSquare className="h-3 w-3 shrink-0" />
                           <span>
                             {otpLength}-digit login code via YATRA WhatsApp Business ({whatsappOtpStatus.businessNumber})
                           </span>
                         </p>
-                      )}
+                      ) : null}
                     </div>
 
                     {otpSent && (
                       <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-xs ${
+                            otpDeliveryInfo?.channel === 'email'
+                              ? 'border-blue-200 bg-blue-50 text-blue-950'
+                              : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          }`}
+                        >
                           <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
                             <span className="inline-flex items-center gap-1.5">
-                              <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
-                              {t(lang, 'whatsappOtpSentNotice')}
+                              {otpDeliveryInfo?.channel === 'email' ? (
+                                <Mail className="h-3.5 w-3.5 text-[#0F2A5F]" />
+                              ) : (
+                                <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
+                              )}
+                              {otpDeliveryInfo?.channel === 'email'
+                                ? t(lang, 'emailCodeSentNotice')
+                                : t(lang, 'whatsappOtpSentNotice')}
                             </span>
                             {otpDeliveryInfo?.maskedTarget && (
                               <span className="font-mono text-[11px]">{otpDeliveryInfo.maskedTarget}</span>
                             )}
                           </div>
-                          <p className="mt-0.5 text-[11px] text-emerald-800">
+                          <p
+                            className={`mt-0.5 text-[11px] ${
+                              otpDeliveryInfo?.channel === 'email' ? 'text-blue-900' : 'text-emerald-800'
+                            }`}
+                          >
                             Valid for {otpDeliveryInfo?.expiryMinutes ?? 5} min ·{' '}
-                            {demoOtp && otpDeliveryInfo?.relayPreview
-                              ? t(lang, 'whatsappOtpRelayNote')
-                              : t(lang, 'whatsappOtpCheckPhone')}
+                            {otpDeliveryInfo?.channel === 'email'
+                              ? demoOtp && otpDeliveryInfo?.relayPreview
+                                ? t(lang, 'emailCodeRelayNote')
+                                : t(lang, 'emailCodeCheckInbox')
+                              : demoOtp && otpDeliveryInfo?.relayPreview
+                                ? t(lang, 'whatsappOtpRelayNote')
+                                : t(lang, 'whatsappOtpCheckPhone')}
                           </p>
                         </div>
                         {demoOtp && (
                           <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
-                            <span>{t(lang, 'whatsappOtpRelayNote')}</span>
+                            <span>
+                              {otpDeliveryInfo?.channel === 'email'
+                                ? t(lang, 'emailCodeRelayNote')
+                                : t(lang, 'whatsappOtpRelayNote')}
+                            </span>
                             <button
                               type="button"
                               onClick={() => setOtpInput(demoOtp)}
@@ -1219,7 +1647,9 @@ export function AuthGate({
                               onClick={() => void handleRequestOtp()}
                               className="text-[11px] font-semibold text-[#0F2A5F] underline disabled:text-slate-400 disabled:no-underline"
                             >
-                              {t(lang, 'resendWhatsappOtp')}
+                              {otpDeliveryInfo?.channel === 'email'
+                                ? t(lang, 'resendEmailCode')
+                                : t(lang, 'resendWhatsappOtp')}
                               {resendCooldownSec > 0 ? ` (${resendCooldownSec}s)` : ''}
                             </button>
                           </div>
@@ -1269,15 +1699,71 @@ export function AuthGate({
                   </div>
                 )}
 
+                {/* Admin Verification Channel Selector: WhatsApp OTP vs Email Code */}
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    {t(lang, 'verifyWithLabel')}
+                  </span>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setAdminLoginChannel('whatsapp');
+                        setOtpSent(false);
+                        setDemoOtp(null);
+                        setOtpInput('');
+                        setOtpDeliveryInfo(null);
+                        setResendCooldownSec(0);
+                      }}
+                      className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                        adminLoginChannel === 'whatsapp'
+                          ? 'bg-[#1fb858] text-white shadow-sm'
+                          : 'bg-white text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <MessageSquare className="h-3 w-3" />
+                      <span>{t(lang, 'authChannelWhatsapp')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setAdminLoginChannel('email');
+                        setOtpSent(false);
+                        setDemoOtp(null);
+                        setOtpInput('');
+                        setOtpDeliveryInfo(null);
+                        setResendCooldownSec(0);
+                      }}
+                      className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-bold transition-colors ${
+                        adminLoginChannel === 'email'
+                          ? 'bg-[#0F2A5F] text-white shadow-sm'
+                          : 'bg-white text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Mail className="h-3 w-3" />
+                      <span>{t(lang, 'authChannelEmail')}</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <label className="block text-xs font-semibold text-slate-700">
                       {t(lang, 'adminEmail')}
                     </label>
-                    <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
-                      <MessageSquare className="h-3 w-3 text-[#1fb858]" />
-                      {t(lang, 'whatsappOtpChannelLabel')}
-                    </span>
+                    {adminLoginChannel === 'email' ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#0F2A5F] border border-blue-200">
+                        <Mail className="h-3 w-3 text-[#0F2A5F]" />
+                        {t(lang, 'emailCodeChannelLabel')}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 border border-emerald-200">
+                        <MessageSquare className="h-3 w-3 text-[#1fb858]" />
+                        {t(lang, 'whatsappOtpChannelLabel')}
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <input
@@ -1290,9 +1776,13 @@ export function AuthGate({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleRequestOtp(false)}
-                      className="h-11 rounded-lg bg-[#1fb858] px-3.5 text-xs font-bold text-white transition-colors hover:bg-[#199e4b] disabled:opacity-50 whitespace-nowrap shrink-0"
+                      className={`h-11 rounded-lg px-3.5 text-xs font-bold text-white transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                        adminLoginChannel === 'email'
+                          ? 'bg-[#0F2A5F] hover:bg-[#16387A]'
+                          : 'bg-[#1fb858] hover:bg-[#199e4b]'
+                      }`}
                     >
-                      {t(lang, 'sendWhatsappOtp')}
+                      {adminLoginChannel === 'email' ? t(lang, 'sendEmailCode') : t(lang, 'sendWhatsappOtp')}
                     </button>
                     {(whatsappOtpStatus?.adminDemoOtpEnabled ?? true) && (
                       <button
@@ -1307,10 +1797,10 @@ export function AuthGate({
                   </div>
                 </div>
 
-                {!whatsappOtpStatus?.adminPhoneConfigured && (
+                {adminLoginChannel === 'whatsapp' && !whatsappOtpStatus?.adminPhoneConfigured && (
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-slate-700">
-                      Admin WhatsApp Number (for OTP)
+                      {t(lang, 'adminOtpWhatsappTargetLabel')}
                     </label>
                     <input
                       type="text"
@@ -1318,6 +1808,21 @@ export function AuthGate({
                       onChange={(e) => setAdminWhatsappPhone(e.target.value)}
                       placeholder="+91 98300 00112"
                       className="h-11 w-full rounded-lg border border-slate-200 px-3 font-mono text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
+                    />
+                  </div>
+                )}
+
+                {adminLoginChannel === 'email' && !whatsappOtpStatus?.adminEmailConfigured && (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      {t(lang, 'adminOtpEmailTargetLabel')}
+                    </label>
+                    <input
+                      type="email"
+                      value={adminOtpEmail}
+                      onChange={(e) => setAdminOtpEmail(e.target.value)}
+                      placeholder="admin@yatra.in"
+                      className="h-11 w-full rounded-lg border border-slate-200 px-3 text-sm text-slate-900 outline-none focus:border-[#0F2A5F]"
                     />
                   </div>
                 )}
@@ -1337,25 +1842,45 @@ export function AuthGate({
 
                 {otpSent && (
                   <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                    <div
+                      className={`rounded-lg border px-3 py-2 text-xs ${
+                        otpDeliveryInfo?.channel === 'email'
+                          ? 'border-blue-200 bg-blue-50 text-blue-950'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-1 font-semibold">
                         <span className="inline-flex items-center gap-1.5">
-                          <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
-                          {t(lang, 'whatsappOtpSentNotice')}
+                          {otpDeliveryInfo?.channel === 'email' ? (
+                            <Mail className="h-3.5 w-3.5 text-[#0F2A5F]" />
+                          ) : (
+                            <MessageSquare className="h-3.5 w-3.5 text-[#1fb858]" />
+                          )}
+                          {otpDeliveryInfo?.channel === 'email'
+                            ? t(lang, 'emailCodeSentNotice')
+                            : t(lang, 'whatsappOtpSentNotice')}
                         </span>
                         {otpDeliveryInfo?.maskedTarget && (
                           <span className="font-mono text-[11px]">{otpDeliveryInfo.maskedTarget}</span>
                         )}
                       </div>
-                      <p className="mt-0.5 text-[11px] text-emerald-800">
+                      <p
+                        className={`mt-0.5 text-[11px] ${
+                          otpDeliveryInfo?.channel === 'email' ? 'text-blue-900' : 'text-emerald-800'
+                        }`}
+                      >
                         Valid for {otpDeliveryInfo?.expiryMinutes ?? 5} min ·{' '}
                         {otpDeliveryInfo?.cloudFallbackNotice
                           ? otpDeliveryInfo.cloudFallbackNotice
                           : otpDeliveryInfo?.demoOtpFallback
                             ? t(lang, 'adminDemoOtpNote')
-                            : demoOtp && otpDeliveryInfo?.relayPreview
-                              ? t(lang, 'whatsappOtpRelayNote')
-                              : t(lang, 'whatsappOtpCheckPhone')}
+                            : otpDeliveryInfo?.channel === 'email'
+                              ? demoOtp && otpDeliveryInfo?.relayPreview
+                                ? t(lang, 'emailCodeRelayNote')
+                                : t(lang, 'emailCodeCheckInbox')
+                              : demoOtp && otpDeliveryInfo?.relayPreview
+                                ? t(lang, 'whatsappOtpRelayNote')
+                                : t(lang, 'whatsappOtpCheckPhone')}
                       </p>
                     </div>
                     {demoOtp ? (
@@ -1363,7 +1888,9 @@ export function AuthGate({
                         <span>
                           {otpDeliveryInfo?.demoOtpFallback
                             ? t(lang, 'adminDemoOtpNote')
-                            : t(lang, 'whatsappOtpRelayNote')}
+                            : otpDeliveryInfo?.channel === 'email'
+                              ? t(lang, 'emailCodeRelayNote')
+                              : t(lang, 'whatsappOtpRelayNote')}
                         </span>
                         <button
                           type="button"
@@ -1375,7 +1902,11 @@ export function AuthGate({
                       </div>
                     ) : (whatsappOtpStatus?.adminDemoOtpEnabled ?? true) ? (
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
-                        <span>Didn&apos;t receive on WhatsApp?</span>
+                        <span>
+                          {otpDeliveryInfo?.channel === 'email'
+                            ? "Didn't receive the email code?"
+                            : "Didn't receive on WhatsApp?"}
+                        </span>
                         <button
                           type="button"
                           disabled={busy}
@@ -1397,7 +1928,9 @@ export function AuthGate({
                           onClick={() => void handleRequestOtp(false)}
                           className="text-[11px] font-semibold text-[#0F2A5F] underline disabled:text-slate-400 disabled:no-underline"
                         >
-                          {t(lang, 'resendWhatsappOtp')}
+                          {otpDeliveryInfo?.channel === 'email'
+                            ? t(lang, 'resendEmailCode')
+                            : t(lang, 'resendWhatsappOtp')}
                           {resendCooldownSec > 0 ? ` (${resendCooldownSec}s)` : ''}
                         </button>
                       </div>

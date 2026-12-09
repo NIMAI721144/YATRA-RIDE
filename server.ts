@@ -75,7 +75,8 @@ interface PendingOtp {
   code: string;
   expiresAt: number;
   attemptsLeft: number;
-  channel: 'whatsapp';
+  channel: 'whatsapp' | 'email';
+  targetEmail?: string;
   createdAt: number;
 }
 
@@ -315,6 +316,7 @@ const driversList: DriverProfile[] = [
     id: 'drv-01',
     name: 'Rohan Das',
     phone: '+91 98312 77801',
+    email: 'rohan.das@yatra.in',
     photo: primaryCaptainPhoto,
     vehicleType: 'bike',
     vehiclePlate: 'WB-12-Y-4821',
@@ -345,6 +347,7 @@ const driversList: DriverProfile[] = [
     id: 'drv-02',
     name: 'Priya Chatterjee',
     phone: '+91 98318 22019',
+    email: 'priya.chatterjee@yatra.in',
     photo: mohilaCaptainPhoto,
     vehicleType: 'toto',
     vehiclePlate: 'WB-04-T-9104',
@@ -375,6 +378,7 @@ const driversList: DriverProfile[] = [
     id: 'drv-03',
     name: 'Subhajit Mondal',
     phone: '+91 98360 11234',
+    email: 'subhajit.mondal@yatra.in',
     photo: primaryCaptainPhoto,
     vehicleType: 'car',
     vehiclePlate: 'WB-02-AL-7310',
@@ -405,6 +409,7 @@ const driversList: DriverProfile[] = [
     id: 'drv-04',
     name: 'Moumita Ghosh',
     phone: '+91 98741 55302',
+    email: 'moumita.ghosh@yatra.in',
     photo: mohilaCaptainPhoto,
     vehicleType: 'bike',
     vehiclePlate: 'WB-06-S-3329',
@@ -450,6 +455,7 @@ const driversList: DriverProfile[] = [
     id: hub.id,
     name: hub.name,
     phone: hub.phone,
+    email: `${hub.id}@yatra.in`,
     photo: hub.gender === 'F' ? mohilaCaptainPhoto : primaryCaptainPhoto,
     vehicleType: hub.vType,
     vehiclePlate: hub.plate,
@@ -965,6 +971,7 @@ const whatsappRuntimeConfig = {
   otpCodeLength: 6 as 4 | 6,
   otpExpiryMinutes: 5,
   adminWhatsAppPhone: (process.env.WHATSAPP_ADMIN_PHONE || '').trim(),
+  adminOtpEmail: (process.env.ADMIN_OTP_EMAIL || '').trim(),
 };
 
 function maskSecretValue(secret: string): string {
@@ -1218,6 +1225,78 @@ async function sendWhatsAppOtpMessage(params: {
   return errorDetail ? { ...record, errorDetail } : record;
 }
 
+function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+function isValidEmailAddress(email: string): boolean {
+  const normalized = normalizeEmail(email);
+  if (normalized.length < 5 || normalized.length > 120) return false;
+  return /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(normalized);
+}
+
+function maskEmail(email: string): string {
+  const normalized = normalizeEmail(email);
+  const atIdx = normalized.indexOf('@');
+  if (atIdx <= 1) return `••••${atIdx >= 0 ? normalized.slice(atIdx) : ''}`;
+  const local = normalized.slice(0, atIdx);
+  const domain = normalized.slice(atIdx);
+  return `${local.slice(0, 2)}${'•'.repeat(Math.min(4, Math.max(2, local.length - 2)))}${domain}`;
+}
+
+function isEmailDeliveryConfigured(): boolean {
+  return Boolean((process.env.RESEND_API_KEY || '').trim());
+}
+
+async function sendEmailOtpCode(params: {
+  toEmail: string;
+  code: string;
+  expiryMinutes: number;
+  purpose: 'login' | 'register_user' | 'register_driver';
+  partyName: string;
+}): Promise<{ deliveryStatus: 'SENT_EMAIL_API' | 'QUEUED_LOCAL_RELAY' | 'FAILED'; errorDetail?: string }> {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromAddress = (process.env.EMAIL_FROM || 'YATRA <onboarding@resend.dev>').trim();
+  if (!apiKey) {
+    return { deliveryStatus: 'QUEUED_LOCAL_RELAY' };
+  }
+  const purposeLabel =
+    params.purpose === 'register_user'
+      ? 'Rider Registration'
+      : params.purpose === 'register_driver'
+        ? 'Captain Registration'
+        : 'Account Sign-In';
+  try {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [params.toEmail],
+        subject: `YATRA Verification Code: ${params.code} (${purposeLabel})`,
+        text: `Namaste ${params.partyName},\n\nYour YATRA ${purposeLabel} verification code is: ${params.code}\nThis code expires in ${params.expiryMinutes} minutes.\n\nIf you did not request this code, please ignore this email.`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (resp.ok) {
+      return { deliveryStatus: 'SENT_EMAIL_API' };
+    }
+    const errData = (await resp.json().catch(() => ({}))) as { message?: string };
+    return {
+      deliveryStatus: 'FAILED',
+      errorDetail: errData.message || `Email delivery API returned HTTP ${resp.status}`,
+    };
+  } catch (err) {
+    return {
+      deliveryStatus: 'FAILED',
+      errorDetail: err instanceof Error ? err.message : 'Network error reaching Email delivery API.',
+    };
+  }
+}
+
 function getWhatsAppBusinessStatus(): WhatsAppConnectionStatus {
   const appUrl = (process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
   const totalOutbound = whatsappMessagesLog.filter((m) => m.direction === 'OUTBOUND').length;
@@ -1272,22 +1351,24 @@ function buildWhatsAppTrackedContacts(): WhatsAppTrackedContact[] {
     const userPhoneNorm = normalizePhoneLast10(user.phone);
     const activeRide = ridesList.find(
       (r) =>
-        normalizePhoneLast10(r.riderPhone) === userPhoneNorm &&
+        isRideOwnedByUser(r, user) &&
         (r.status === 'PENDING_DRIVER' || r.status === 'ACCEPTED' || r.status === 'ARRIVED' || r.status === 'IN_PROGRESS')
     );
     const activeSos = sosAlerts.find(
       (a) =>
         a.status === 'OPEN' &&
         a.triggeredBy === 'user' &&
-        (a.userId === user.id || normalizePhoneLast10(a.phone) === userPhoneNorm)
+        (a.userId === user.id || (Boolean(userPhoneNorm) && normalizePhoneLast10(a.phone) === userPhoneNorm))
     );
-    const totalRides = ridesList.filter((r) => normalizePhoneLast10(r.riderPhone) === userPhoneNorm).length;
+    const totalRides = ridesList.filter((r) => isRideOwnedByUser(r, user)).length;
     const openComplaints = complaintsList.filter(
       (c) => c.role === 'user' && (c.userId === user.id || c.fromName === user.name) && c.status !== 'RESOLVED'
     ).length;
     const supportMsgs = getUserSupportThread(user.id);
     const waMsgs = whatsappMessagesLog.filter(
-      (m) => m.partyRole === 'user' && (m.partyId === user.id || normalizePhoneLast10(m.phone) === userPhoneNorm)
+      (m) =>
+        m.partyRole === 'user' &&
+        (m.partyId === user.id || (Boolean(userPhoneNorm) && normalizePhoneLast10(m.phone) === userPhoneNorm))
     );
 
     contacts.push({
@@ -1325,7 +1406,9 @@ function buildWhatsAppTrackedContacts(): WhatsAppTrackedContact[] {
     );
     const supportMsgs = getDriverSupportThread(drv.id);
     const waMsgs = whatsappMessagesLog.filter(
-      (m) => m.partyRole === 'driver' && (m.partyId === drv.id || normalizePhoneLast10(m.phone) === drvPhoneNorm)
+      (m) =>
+        m.partyRole === 'driver' &&
+        (m.partyId === drv.id || (Boolean(drvPhoneNorm) && normalizePhoneLast10(m.phone) === drvPhoneNorm))
     );
 
     contacts.push({
@@ -1414,7 +1497,8 @@ function isRideOwnedByUser(ride: RideRecord, user: UserProfile): boolean {
   if (ride.riderId) {
     return ride.riderId === user.id;
   }
-  return normalizePhoneLast10(ride.riderPhone) === normalizePhoneLast10(user.phone);
+  const userPhoneNorm = normalizePhoneLast10(user.phone);
+  return Boolean(userPhoneNorm) && normalizePhoneLast10(ride.riderPhone) === userPhoneNorm;
 }
 
 function getUserState(userId: string): UserPortalState {
@@ -1443,7 +1527,7 @@ function getUserState(userId: string): UserPortalState {
       (a) =>
         a.status === 'OPEN' &&
         a.triggeredBy === 'user' &&
-        (a.userId === user.id || normalizePhoneLast10(a.phone) === userPhoneNorm)
+        (a.userId === user.id || (Boolean(userPhoneNorm) && normalizePhoneLast10(a.phone) === userPhoneNorm))
     ) ?? null;
 
   return {
@@ -2513,10 +2597,13 @@ app.get('/api/auth/whatsapp-otp/status', (_req, res) => {
     otpCodeLength: whatsappRuntimeConfig.otpCodeLength,
     otpExpiryMinutes: whatsappRuntimeConfig.otpExpiryMinutes,
     cloudApiConnected: isWhatsAppCloudApiConfigured(),
+    emailOtpEnabled: true,
+    emailDeliveryConfigured: isEmailDeliveryConfigured(),
     googleSignInEnabled: Boolean(FIREBASE_PROJECT_ID || (process.env.GOOGLE_CLIENT_ID || '').trim()),
     firebaseEnabled: Boolean(FIREBASE_PROJECT_ID),
     businessNumber: whatsappRuntimeConfig.businessNumber,
     adminPhoneConfigured: Boolean(whatsappRuntimeConfig.adminWhatsAppPhone.trim()),
+    adminEmailConfigured: Boolean(whatsappRuntimeConfig.adminOtpEmail.trim()),
     templateConfigured: Boolean(whatsappRuntimeConfig.otpTemplateName.trim()),
   });
 });
@@ -2529,17 +2616,28 @@ app.post('/api/auth/request-otp', async (req, res) => {
     return;
   }
   const roleHint = rawRole as PortalRole | undefined;
+  const rawChannel = req.body?.channel;
+  if (rawChannel !== undefined && rawChannel !== 'whatsapp' && rawChannel !== 'email') {
+    res.status(400).json({ error: 'Invalid verification channel. Use whatsapp or email.' });
+    return;
+  }
+  const channel: 'whatsapp' | 'email' = rawChannel === 'email' ? 'email' : 'whatsapp';
   const purpose =
     req.body?.purpose === 'register_user' || req.body?.purpose === 'register_driver'
       ? (req.body.purpose as 'register_user' | 'register_driver')
       : 'login';
   const adminBootstrapPhone = typeof req.body?.whatsappPhone === 'string' ? req.body.whatsappPhone.trim() : '';
+  const adminBootstrapEmail = typeof req.body?.otpEmail === 'string' ? req.body.otpEmail.trim() : '';
   if (!identifier || identifier.length < 4) {
-    res.status(400).json({ error: 'Valid phone or email is required.' });
+    res.status(400).json({ error: channel === 'email' ? 'Valid email address is required.' : 'Valid phone or email is required.' });
     return;
   }
 
-  const isAdminIdentifier = purpose === 'login' && identifier.toLowerCase() === 'admin@yatra';
+  const configuredAdminEmailNorm = whatsappRuntimeConfig.adminOtpEmail.trim().toLowerCase();
+  const isAdminIdentifier =
+    purpose === 'login' &&
+    (identifier.toLowerCase() === 'admin@yatra' ||
+      (Boolean(configuredAdminEmailNorm) && identifier.toLowerCase() === configuredAdminEmailNorm));
   if (isAdminIdentifier && roleHint && roleHint !== 'admin') {
     res.status(403).json({ error: 'Admin identifier requires Admin Console portal.' });
     return;
@@ -2557,6 +2655,195 @@ app.post('/api/auth/request-otp', async (req, res) => {
     res.status(403).json({ error: 'Admin Demo OTP login is disabled by Admin settings. Use WhatsApp OTP.' });
     return;
   }
+
+  const loginRole: 'user' | 'driver' = roleHint === 'driver' ? 'driver' : 'user';
+  const now = Date.now();
+  const otpLength = whatsappRuntimeConfig.otpCodeLength;
+  const expiryMinutes = whatsappRuntimeConfig.otpExpiryMinutes;
+  const minVal = otpLength === 6 ? 100000 : 1000;
+  const maxVal = otpLength === 6 ? 999999 : 9999;
+
+  if (channel === 'email') {
+    if (isAdminIdentifier) {
+      const configuredAdminEmail = whatsappRuntimeConfig.adminOtpEmail.trim();
+      const targetEmailRaw = configuredAdminEmail || adminBootstrapEmail;
+      if (!isValidEmailAddress(targetEmailRaw)) {
+        res.status(400).json({
+          error: 'Enter a valid Admin email address to receive the verification code.',
+        });
+        return;
+      }
+      const normalizedAdminEmail = normalizeEmail(targetEmailRaw);
+      const adminRateKey = 'email:login:admin@yatra';
+      const windowTimestamps = (otpRateWindow.get(adminRateKey) ?? []).filter((ts) => now - ts < 5 * 60 * 1000);
+      if (windowTimestamps.length >= 6) {
+        res.status(429).json({ error: 'Too many verification code requests. Please wait a few minutes before retrying.' });
+        return;
+      }
+      windowTimestamps.push(now);
+      otpRateWindow.set(adminRateKey, windowTimestamps);
+
+      const code = String(crypto.randomInt(minVal, maxVal + 1));
+      let deliveryStatus: 'SENT_EMAIL_API' | 'QUEUED_LOCAL_RELAY' = 'QUEUED_LOCAL_RELAY';
+      let cloudFallbackNotice: string | undefined;
+
+      const emailResult = await sendEmailOtpCode({
+        toEmail: normalizedAdminEmail,
+        code,
+        expiryMinutes,
+        purpose: 'login',
+        partyName: 'YATRA Admin',
+      });
+      if (emailResult.deliveryStatus === 'FAILED') {
+        if (whatsappRuntimeConfig.adminDemoOtpEnabled) {
+          deliveryStatus = 'QUEUED_LOCAL_RELAY';
+          cloudFallbackNotice =
+            'Email delivery failed — switched to Admin Demo OTP fallback so you can sign in and inspect settings.';
+        } else {
+          res.status(502).json({
+            error: emailResult.errorDetail
+              ? `Could not deliver Admin email code: ${emailResult.errorDetail}`
+              : 'Could not deliver Admin verification email.',
+          });
+          return;
+        }
+      } else {
+        deliveryStatus = emailResult.deliveryStatus;
+      }
+
+      otpStore.set('login:admin:admin@yatra', {
+        code,
+        expiresAt: now + expiryMinutes * 60 * 1000,
+        attemptsLeft: 5,
+        channel: 'email',
+        targetEmail: normalizedAdminEmail,
+        createdAt: now,
+      });
+
+      const isRelayPreview = deliveryStatus === 'QUEUED_LOCAL_RELAY';
+      const exposeDemoOtp = isRelayPreview && (!isEmailDeliveryConfigured() || Boolean(cloudFallbackNotice));
+      res.json({
+        sent: true,
+        channel: 'email',
+        purpose: 'login',
+        deliveryStatus,
+        otpLength,
+        expiryMinutes,
+        maskedTarget: maskEmail(normalizedAdminEmail),
+        relayPreview: isRelayPreview,
+        demoOtpFallback: Boolean(cloudFallbackNotice),
+        ...(cloudFallbackNotice ? { cloudFallbackNotice } : {}),
+        ...(exposeDemoOtp ? { demoOtp: code } : {}),
+      });
+      return;
+    }
+
+    if (!isValidEmailAddress(identifier)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    const normalizedEmail = normalizeEmail(identifier);
+    let matchedDriver: DriverProfile | undefined;
+    let matchedUser: UserProfile | undefined;
+
+    if (purpose === 'register_user') {
+      const existingUser = usersList.find((u) => normalizeEmail(u.email || '') === normalizedEmail);
+      if (existingUser) {
+        res.status(409).json({
+          error: 'Email address already registered. Switch to Rider Login with Email Code.',
+        });
+        return;
+      }
+    } else if (purpose === 'register_driver') {
+      const existingDriver = driversList.find((d) => normalizeEmail(d.email || '') === normalizedEmail);
+      if (existingDriver) {
+        res.status(409).json({
+          error: 'Email address already registered. Switch to Captain Login with Email Code.',
+        });
+        return;
+      }
+    } else if (loginRole === 'driver') {
+      matchedDriver = driversList.find((d) => normalizeEmail(d.email || '') === normalizedEmail);
+      if (!matchedDriver) {
+        res.status(404).json({
+          error: 'No Captain account found for this email address. Complete Captain Registration first.',
+        });
+        return;
+      }
+    } else {
+      matchedUser = usersList.find((u) => normalizeEmail(u.email || '') === normalizedEmail);
+      if (!matchedUser) {
+        res.status(404).json({
+          error: 'No Rider account found for this email address. Complete Rider Registration first.',
+        });
+        return;
+      }
+    }
+
+    const rateKey = `email:${purpose}:${loginRole}:${normalizedEmail}`;
+    const windowTimestamps = (otpRateWindow.get(rateKey) ?? []).filter((ts) => now - ts < 5 * 60 * 1000);
+    if (windowTimestamps.length >= 6) {
+      res.status(429).json({ error: 'Too many verification code requests. Please wait a few minutes before retrying.' });
+      return;
+    }
+    windowTimestamps.push(now);
+    otpRateWindow.set(rateKey, windowTimestamps);
+
+    const code = String(crypto.randomInt(minVal, maxVal + 1));
+    const partyName =
+      matchedDriver?.name ??
+      matchedUser?.name ??
+      (purpose === 'register_driver'
+        ? 'New Captain'
+        : purpose === 'register_user'
+          ? 'New Rider'
+          : 'YATRA Member');
+
+    const emailResult = await sendEmailOtpCode({
+      toEmail: normalizedEmail,
+      code,
+      expiryMinutes,
+      purpose,
+      partyName,
+    });
+    if (emailResult.deliveryStatus === 'FAILED') {
+      res.status(502).json({
+        error: emailResult.errorDetail
+          ? `Could not deliver email code: ${emailResult.errorDetail}`
+          : 'Could not deliver verification email. Please try again.',
+      });
+      return;
+    }
+
+    const otpKey =
+      purpose === 'login'
+        ? `email:login:${loginRole}:${normalizedEmail}`
+        : `email:reg:${purpose}:${normalizedEmail}`;
+
+    otpStore.set(otpKey, {
+      code,
+      expiresAt: now + expiryMinutes * 60 * 1000,
+      attemptsLeft: 5,
+      channel: 'email',
+      createdAt: now,
+    });
+
+    const isRelayPreview = emailResult.deliveryStatus === 'QUEUED_LOCAL_RELAY';
+    const exposeDemoOtp = isRelayPreview && !isEmailDeliveryConfigured();
+    res.json({
+      sent: true,
+      channel: 'email',
+      purpose,
+      deliveryStatus: emailResult.deliveryStatus,
+      otpLength,
+      expiryMinutes,
+      maskedTarget: maskEmail(normalizedEmail),
+      relayPreview: isRelayPreview,
+      ...(exposeDemoOtp ? { demoOtp: code } : {}),
+    });
+    return;
+  }
+
   const configuredAdminWa = whatsappRuntimeConfig.adminWhatsAppPhone.trim();
 
   // If Admin WhatsApp phone is already configured, strictly lock Admin OTP delivery to it;
@@ -2575,7 +2862,6 @@ app.post('/api/auth/request-otp', async (req, res) => {
     return;
   }
 
-  const loginRole: 'user' | 'driver' = roleHint === 'driver' ? 'driver' : 'user';
   let matchedDriver: DriverProfile | undefined;
   let matchedUser: UserProfile | undefined;
 
@@ -2615,7 +2901,6 @@ app.post('/api/auth/request-otp', async (req, res) => {
     }
   }
 
-  const now = Date.now();
   const rateKey = `${purpose}:${isAdminIdentifier ? 'admin@yatra' : `${loginRole}:${phoneDigits}`}`;
   const windowTimestamps = (otpRateWindow.get(rateKey) ?? []).filter((ts) => now - ts < 5 * 60 * 1000);
   if (windowTimestamps.length >= 6) {
@@ -2625,10 +2910,6 @@ app.post('/api/auth/request-otp', async (req, res) => {
   windowTimestamps.push(now);
   otpRateWindow.set(rateKey, windowTimestamps);
 
-  const otpLength = whatsappRuntimeConfig.otpCodeLength;
-  const expiryMinutes = whatsappRuntimeConfig.otpExpiryMinutes;
-  const minVal = otpLength === 6 ? 100000 : 1000;
-  const maxVal = otpLength === 6 ? 999999 : 9999;
   const code = String(crypto.randomInt(minVal, maxVal + 1));
 
   let deliveryStatus: WhatsAppMessageRecord['deliveryStatus'] = 'QUEUED_LOCAL_RELAY';
@@ -2735,9 +3016,84 @@ app.post('/api/auth/verify-otp', (req, res) => {
   const role = req.body?.role as PortalRole;
   const identifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
   const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+  const rawChannel = req.body?.channel;
 
   if (role !== 'user' && role !== 'driver') {
     res.status(400).json({ error: 'Invalid role for OTP sign-in.' });
+    return;
+  }
+  if (rawChannel !== undefined && rawChannel !== 'whatsapp' && rawChannel !== 'email') {
+    res.status(400).json({ error: 'Invalid verification channel.' });
+    return;
+  }
+  const channel: 'whatsapp' | 'email' = rawChannel === 'email' ? 'email' : 'whatsapp';
+
+  const reqLat = Number(req.body?.lat);
+  const reqLng = Number(req.body?.lng);
+  const reqArea = typeof req.body?.areaName === 'string' ? req.body.areaName.trim() : '';
+  const hasDetectedCoords =
+    Number.isFinite(reqLat) && Number.isFinite(reqLng) && Math.abs(reqLat) <= 90 && Math.abs(reqLng) <= 180;
+
+  if (channel === 'email') {
+    if (!isValidEmailAddress(identifier)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    const normalizedEmail = normalizeEmail(identifier);
+    const otpKey = `email:login:${role}:${normalizedEmail}`;
+    const record = otpStore.get(otpKey);
+    if (!record || record.channel !== 'email' || record.expiresAt < Date.now()) {
+      otpStore.delete(otpKey);
+      res.status(401).json({ error: 'Invalid or expired email verification code.' });
+      return;
+    }
+    if (!verifySecretString(otp, record.code)) {
+      record.attemptsLeft -= 1;
+      if (record.attemptsLeft <= 0) {
+        otpStore.delete(otpKey);
+      }
+      res.status(401).json({ error: 'Invalid or expired email verification code.' });
+      return;
+    }
+
+    if (role === 'user') {
+      const user = usersList.find((u) => normalizeEmail(u.email || '') === normalizedEmail);
+      if (!user) {
+        otpStore.delete(otpKey);
+        res.status(404).json({ error: 'No Rider account registered for this email address.' });
+        return;
+      }
+      otpStore.delete(otpKey);
+      if (hasDetectedCoords && reqArea) {
+        user.homeLocation = { lat: reqLat, lng: reqLng, label: reqArea.slice(0, 80) };
+        if (computeDistanceKm(user.homeLocation, user.officeLocation) > 60) {
+          user.officeLocation = {
+            lat: reqLat + 0.015,
+            lng: reqLng + 0.02,
+            label: `Work Hub · ${reqArea.split(',')[0].trim()}`.slice(0, 80),
+          };
+        }
+      }
+      const token = createSessionToken('user', user.id, user.name);
+      res.json({ token, role: 'user', name: user.name });
+      return;
+    }
+
+    const captain = driversList.find((d) => normalizeEmail(d.email || '') === normalizedEmail);
+    if (!captain) {
+      otpStore.delete(otpKey);
+      res.status(404).json({ error: 'No Captain account registered for this email address.' });
+      return;
+    }
+    otpStore.delete(otpKey);
+    if (hasDetectedCoords) {
+      captain.currentPos = { lat: reqLat, lng: reqLng };
+    }
+    if (reqArea) {
+      captain.areaName = reqArea.slice(0, 60);
+    }
+    const token = createSessionToken('driver', captain.id, captain.name);
+    res.json({ token, role: 'driver', name: captain.name });
     return;
   }
 
@@ -2749,7 +3105,7 @@ app.post('/api/auth/verify-otp', (req, res) => {
 
   const otpKey = `login:${role}:${normalizedInput}`;
   const record = otpStore.get(otpKey);
-  if (!record || record.expiresAt < Date.now()) {
+  if (!record || record.channel !== 'whatsapp' || record.expiresAt < Date.now()) {
     otpStore.delete(otpKey);
     res.status(401).json({ error: 'Invalid or expired OTP.' });
     return;
@@ -2762,12 +3118,6 @@ app.post('/api/auth/verify-otp', (req, res) => {
     res.status(401).json({ error: 'Invalid or expired OTP.' });
     return;
   }
-
-  const reqLat = Number(req.body?.lat);
-  const reqLng = Number(req.body?.lng);
-  const reqArea = typeof req.body?.areaName === 'string' ? req.body.areaName.trim() : '';
-  const hasDetectedCoords =
-    Number.isFinite(reqLat) && Number.isFinite(reqLng) && Math.abs(reqLat) <= 90 && Math.abs(reqLng) <= 180;
 
   if (role === 'user') {
     const user = usersList.find((u) => normalizePhoneLast10(u.phone) === normalizedInput);
@@ -2812,21 +3162,41 @@ app.post('/api/auth/verify-otp', (req, res) => {
 app.post('/api/auth/driver/register', (req, res) => {
   const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const rawArea = typeof req.body?.areaName === 'string' ? req.body.areaName.trim() : '';
   const rawVehicleType = req.body?.vehicleType;
   const rawVehicleName = typeof req.body?.vehicleName === 'string' ? req.body.vehicleName.trim() : '';
   const rawPlate = typeof req.body?.vehiclePlate === 'string' ? req.body.vehiclePlate.trim().toUpperCase() : '';
   const gender: 'M' | 'F' = req.body?.gender === 'F' ? 'F' : 'M';
+  const rawChannel = req.body?.verificationChannel;
+
+  if (rawChannel !== undefined && rawChannel !== 'whatsapp' && rawChannel !== 'email') {
+    res.status(400).json({ error: 'Invalid verification channel.' });
+    return;
+  }
+  const verificationChannel: 'whatsapp' | 'email' = rawChannel === 'email' ? 'email' : 'whatsapp';
 
   if (rawName.length < 2) {
     res.status(400).json({ error: 'Enter your full name (minimum 2 characters).' });
     return;
   }
   const phoneDigits = normalizePhoneLast10(rawPhone);
-  if (phoneDigits.length < 10) {
-    res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
-    return;
+  if (verificationChannel === 'whatsapp') {
+    if (phoneDigits.length < 10) {
+      res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
+      return;
+    }
+  } else {
+    if (!isValidEmailAddress(rawEmail)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (rawPhone && phoneDigits.length < 10) {
+      res.status(400).json({ error: 'Enter a valid 10-digit mobile number or leave it blank.' });
+      return;
+    }
   }
+
   if (rawVehicleType !== 'bike' && rawVehicleType !== 'toto' && rawVehicleType !== 'car') {
     res.status(400).json({ error: 'Select vehicle type: Bike, Toto, or Cab.' });
     return;
@@ -2840,21 +3210,41 @@ app.post('/api/auth/driver/register', (req, res) => {
     return;
   }
 
-  const existing = driversList.find((d) => normalizePhoneLast10(d.phone) === phoneDigits);
-  if (existing) {
-    res.status(409).json({
-      error: 'Mobile number already registered. Switch to Captain Login with WhatsApp OTP.',
-    });
-    return;
+  const normalizedEmail = isValidEmailAddress(rawEmail) ? normalizeEmail(rawEmail) : '';
+  if (phoneDigits.length >= 10) {
+    const existingPhone = driversList.find((d) => normalizePhoneLast10(d.phone) === phoneDigits);
+    if (existingPhone) {
+      res.status(409).json({
+        error: 'Mobile number already registered. Switch to Captain Login with WhatsApp OTP.',
+      });
+      return;
+    }
+  }
+  if (normalizedEmail) {
+    const existingEmail = driversList.find((d) => normalizeEmail(d.email || '') === normalizedEmail);
+    if (existingEmail) {
+      res.status(409).json({
+        error: 'Email address already registered. Switch to Captain Login with Email Code.',
+      });
+      return;
+    }
   }
 
   if (whatsappRuntimeConfig.requireRegistrationOtp) {
     const regOtp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
-    const regOtpKey = `reg:register_driver:${phoneDigits}`;
+    const regOtpKey =
+      verificationChannel === 'email'
+        ? `email:reg:register_driver:${normalizedEmail}`
+        : `reg:register_driver:${phoneDigits}`;
     const otpRecord = otpStore.get(regOtpKey);
-    if (!otpRecord || otpRecord.expiresAt < Date.now()) {
+    if (!otpRecord || otpRecord.channel !== verificationChannel || otpRecord.expiresAt < Date.now()) {
       otpStore.delete(regOtpKey);
-      res.status(401).json({ error: 'Send and verify your WhatsApp OTP before completing registration.' });
+      res.status(401).json({
+        error:
+          verificationChannel === 'email'
+            ? 'Send and verify your email code before completing registration.'
+            : 'Send and verify your WhatsApp OTP before completing registration.',
+      });
       return;
     }
     if (!verifySecretString(regOtp, otpRecord.code)) {
@@ -2862,13 +3252,23 @@ app.post('/api/auth/driver/register', (req, res) => {
       if (otpRecord.attemptsLeft <= 0) {
         otpStore.delete(regOtpKey);
       }
-      res.status(401).json({ error: 'Invalid or expired registration WhatsApp OTP.' });
+      res.status(401).json({
+        error:
+          verificationChannel === 'email'
+            ? 'Invalid or expired registration email verification code.'
+            : 'Invalid or expired registration WhatsApp OTP.',
+      });
       return;
     }
     otpStore.delete(regOtpKey);
   }
 
-  const formattedPhone = rawPhone.startsWith('+') ? rawPhone : `+91 ${phoneDigits.slice(0, 5)} ${phoneDigits.slice(5)}`;
+  const formattedPhone =
+    phoneDigits.length >= 10
+      ? rawPhone.startsWith('+')
+        ? rawPhone
+        : `+91 ${phoneDigits.slice(0, 5)} ${phoneDigits.slice(5)}`
+      : '';
   const areaLabel = rawArea || 'Kolkata, West Bengal';
   const reqLat = Number(req.body?.lat);
   const reqLng = Number(req.body?.lng);
@@ -2890,6 +3290,7 @@ app.post('/api/auth/driver/register', (req, res) => {
     id: `drv-reg-${Date.now().toString().slice(-6)}`,
     name: rawName.slice(0, 60),
     phone: formattedPhone,
+    ...(normalizedEmail ? { email: normalizedEmail } : {}),
     photo: gender === 'F' ? mohilaCaptainPhoto : primaryCaptainPhoto,
     vehicleType: rawVehicleType,
     vehiclePlate: rawPlate.slice(0, 20),
@@ -2948,32 +3349,70 @@ app.post('/api/auth/user/register', (req, res) => {
   const rawArea = typeof req.body?.areaName === 'string' ? req.body.areaName.trim() : '';
   const reqLat = Number(req.body?.lat);
   const reqLng = Number(req.body?.lng);
+  const rawChannel = req.body?.verificationChannel;
+
+  if (rawChannel !== undefined && rawChannel !== 'whatsapp' && rawChannel !== 'email') {
+    res.status(400).json({ error: 'Invalid verification channel.' });
+    return;
+  }
+  const verificationChannel: 'whatsapp' | 'email' = rawChannel === 'email' ? 'email' : 'whatsapp';
 
   if (rawName.length < 2) {
     res.status(400).json({ error: 'Enter your full name (minimum 2 characters).' });
     return;
   }
   const phoneDigits = normalizePhoneLast10(rawPhone);
-  if (phoneDigits.length < 10) {
-    res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
-    return;
+  if (verificationChannel === 'whatsapp') {
+    if (phoneDigits.length < 10) {
+      res.status(400).json({ error: 'Enter a valid 10-digit mobile number.' });
+      return;
+    }
+  } else {
+    if (!isValidEmailAddress(rawEmail)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (rawPhone && phoneDigits.length < 10) {
+      res.status(400).json({ error: 'Enter a valid 10-digit mobile number or leave it blank.' });
+      return;
+    }
   }
 
-  const existing = usersList.find((u) => normalizePhoneLast10(u.phone) === phoneDigits);
-  if (existing) {
-    res.status(409).json({
-      error: 'Mobile number already registered. Use Rider Login with WhatsApp OTP.',
-    });
-    return;
+  const normalizedEmail = isValidEmailAddress(rawEmail) ? normalizeEmail(rawEmail) : '';
+  if (phoneDigits.length >= 10) {
+    const existingPhone = usersList.find((u) => normalizePhoneLast10(u.phone) === phoneDigits);
+    if (existingPhone) {
+      res.status(409).json({
+        error: 'Mobile number already registered. Use Rider Login with WhatsApp OTP.',
+      });
+      return;
+    }
+  }
+  if (normalizedEmail) {
+    const existingEmail = usersList.find((u) => normalizeEmail(u.email || '') === normalizedEmail);
+    if (existingEmail) {
+      res.status(409).json({
+        error: 'Email address already registered. Use Rider Login with Email Code.',
+      });
+      return;
+    }
   }
 
   if (whatsappRuntimeConfig.requireRegistrationOtp) {
     const regOtp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
-    const regOtpKey = `reg:register_user:${phoneDigits}`;
+    const regOtpKey =
+      verificationChannel === 'email'
+        ? `email:reg:register_user:${normalizedEmail}`
+        : `reg:register_user:${phoneDigits}`;
     const otpRecord = otpStore.get(regOtpKey);
-    if (!otpRecord || otpRecord.expiresAt < Date.now()) {
+    if (!otpRecord || otpRecord.channel !== verificationChannel || otpRecord.expiresAt < Date.now()) {
       otpStore.delete(regOtpKey);
-      res.status(401).json({ error: 'Send and verify your WhatsApp OTP before completing registration.' });
+      res.status(401).json({
+        error:
+          verificationChannel === 'email'
+            ? 'Send and verify your email code before completing registration.'
+            : 'Send and verify your WhatsApp OTP before completing registration.',
+      });
       return;
     }
     if (!verifySecretString(regOtp, otpRecord.code)) {
@@ -2981,13 +3420,23 @@ app.post('/api/auth/user/register', (req, res) => {
       if (otpRecord.attemptsLeft <= 0) {
         otpStore.delete(regOtpKey);
       }
-      res.status(401).json({ error: 'Invalid or expired registration WhatsApp OTP.' });
+      res.status(401).json({
+        error:
+          verificationChannel === 'email'
+            ? 'Invalid or expired registration email verification code.'
+            : 'Invalid or expired registration WhatsApp OTP.',
+      });
       return;
     }
     otpStore.delete(regOtpKey);
   }
 
-  const formattedPhone = rawPhone.startsWith('+') ? rawPhone : `+91 ${phoneDigits.slice(0, 5)} ${phoneDigits.slice(5)}`;
+  const formattedPhone =
+    phoneDigits.length >= 10
+      ? rawPhone.startsWith('+')
+        ? rawPhone
+        : `+91 ${phoneDigits.slice(0, 5)} ${phoneDigits.slice(5)}`
+      : '';
   const areaLabel = rawArea || 'Kolkata, West Bengal';
   const areaToken = areaLabel.split(',')[0].trim().toLowerCase();
   const matchedIndiaHub = areaToken
@@ -3006,7 +3455,7 @@ app.post('/api/auth/user/register', (req, res) => {
     id: `usr-reg-${Date.now().toString().slice(-6)}`,
     name: rawName.slice(0, 60),
     phone: formattedPhone,
-    email: rawEmail && rawEmail.includes('@') ? rawEmail.slice(0, 80) : `rider${phoneDigits.slice(-4)}@yatra.in`,
+    email: normalizedEmail || `rider${phoneDigits.slice(-4)}@yatra.in`,
     walletBalance: 0,
     homeLocation: { lat: homeLat, lng: homeLng, label: areaLabel.slice(0, 80) },
     officeLocation: { lat: homeLat + 0.015, lng: homeLng + 0.02, label: `Work Hub · ${areaLabel.split(',')[0].trim()}` },
@@ -3203,7 +3652,10 @@ app.post('/api/auth/admin/claim', (req, res) => {
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
   const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
 
-  if (email !== 'admin@yatra' || passcode.length < 4) {
+  const configuredAdminEmail = whatsappRuntimeConfig.adminOtpEmail.trim().toLowerCase();
+  const isAllowedClaimId =
+    email === 'admin@yatra' || (Boolean(configuredAdminEmail) && email === configuredAdminEmail);
+  if (!isAllowedClaimId || passcode.length < 4) {
     recordAdminAuthFailure(req);
     res.status(400).json({ error: 'Use admin@yatra and a passcode of at least 4 characters.' });
     return;
@@ -3224,11 +3676,14 @@ app.post('/api/auth/admin/claim', (req, res) => {
     res.status(401).json({ error: 'Invalid or expired OTP.' });
     return;
   }
+  if (otpRecord.channel === 'email' && otpRecord.targetEmail && !whatsappRuntimeConfig.adminOtpEmail.trim()) {
+    whatsappRuntimeConfig.adminOtpEmail = otpRecord.targetEmail;
+  }
   otpStore.delete(adminOtpKey);
 
   const salt = crypto.randomBytes(16).toString('hex');
   const hashHex = hashPasscode(passcode, salt);
-  claimedAdminCredential = { email, salt, hashHex };
+  claimedAdminCredential = { email: 'admin@yatra', salt, hashHex };
 
   const token = createSessionToken('admin', 'admin-root', 'YATRA Admin');
   res.json({ token, role: 'admin', name: 'YATRA Admin' });
@@ -3243,7 +3698,10 @@ app.post('/api/auth/admin/login', (req, res) => {
   const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
   const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
 
-  if (email !== 'admin@yatra') {
+  const configuredAdminEmail = whatsappRuntimeConfig.adminOtpEmail.trim().toLowerCase();
+  const isAllowedAdminId =
+    email === 'admin@yatra' || (Boolean(configuredAdminEmail) && email === configuredAdminEmail);
+  if (!isAllowedAdminId) {
     recordAdminAuthFailure(req);
     res.status(401).json({ error: 'Invalid admin email.' });
     return;
@@ -3288,6 +3746,9 @@ app.post('/api/auth/admin/login', (req, res) => {
     return;
   }
 
+  if (otpRecord.channel === 'email' && otpRecord.targetEmail && !whatsappRuntimeConfig.adminOtpEmail.trim()) {
+    whatsappRuntimeConfig.adminOtpEmail = otpRecord.targetEmail;
+  }
   otpStore.delete(adminOtpKey);
   const token = createSessionToken('admin', 'admin-root', 'YATRA Admin');
   res.json({ token, role: 'admin', name: 'YATRA Admin' });
@@ -5427,6 +5888,18 @@ app.post('/api/admin/whatsapp/config', requireRole('admin'), (req, res) => {
         return;
       }
       whatsappRuntimeConfig.adminWhatsAppPhone = adminPhone.slice(0, 24);
+    }
+  }
+  if (typeof req.body?.adminOtpEmail === 'string') {
+    const rawAdminOtpEmail = req.body.adminOtpEmail.trim();
+    if (rawAdminOtpEmail === '') {
+      whatsappRuntimeConfig.adminOtpEmail = '';
+    } else {
+      if (!isValidEmailAddress(rawAdminOtpEmail)) {
+        res.status(400).json({ error: 'Enter a valid Admin OTP email address.' });
+        return;
+      }
+      whatsappRuntimeConfig.adminOtpEmail = normalizeEmail(rawAdminOtpEmail);
     }
   }
   broadcastEvent('state_update');
