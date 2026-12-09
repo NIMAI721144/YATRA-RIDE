@@ -1,0 +1,6 @@
+{
+  "name": "YATRA - Bike, Toto, Car & Parcel",
+  "description": "Howrah · Kolkata · Salt Lake — Bike, Toto, Car & Parcel mobility platform with Rider, Captain, and Admin portals.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
