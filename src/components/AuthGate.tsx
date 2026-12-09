@@ -4,6 +4,7 @@ import { INDIA_LOCATIONS } from '../data/indiaLocations';
 import { t } from '../i18n';
 import type { AppLang, PortalRole } from '../types';
 import { detectLiveLocation } from '../utils/detectCaptainArea';
+import { useFirebase } from './FirebaseContext';
 
 interface WhatsAppOtpPublicStatus {
   otpEnabled: boolean;
@@ -31,6 +32,7 @@ export function AuthGate({
   onSelectRole,
   onAuthenticated,
 }: AuthGateProps) {
+  const { signInWithGoogle } = useFirebase();
   const [phone, setPhone] = useState(
     selectedRole === 'driver' ? '+91 98312 77801' : '+91 98301 44512'
   );
@@ -292,12 +294,12 @@ export function AuthGate({
     setError(null);
     setBusy(true);
     try {
+      const { user, idToken } = await signInWithGoogle();
       const res = await fetch('/api/auth/google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: 'ananya.sen@gmail.com',
-          name: 'Ananya Sen',
+          firebaseIdToken: idToken,
           lat: detectedLiveArea?.lat,
           lng: detectedLiveArea?.lng,
           areaName: detectedLiveArea?.areaName,
@@ -308,9 +310,14 @@ export function AuthGate({
         setError(data.error || 'Google sign-in failed.');
         return;
       }
-      onAuthenticated('user', data.token, data.name || 'Ananya Sen');
-    } catch {
-      setError('Network error during Google sign-in.');
+      onAuthenticated('user', data.token, data.name || user.displayName || 'YATRA Rider');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        setError('Google sign-in was cancelled.');
+      } else {
+        setError('Unable to complete Firebase Google sign-in.');
+      }
     } finally {
       setBusy(false);
     }

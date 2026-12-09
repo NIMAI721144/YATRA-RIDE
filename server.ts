@@ -1,11 +1,15 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { findNearestIndiaArea, INDIA_LOCATIONS } from './src/data/indiaLocations.ts';
+import { getOrCreateUser, getUserRidesByUid, upsertFareSettings, upsertRideRecord } from './src/db/users.ts';
+import { adminAuth, FIREBASE_PROJECT_ID } from './src/lib/firebase-admin.ts';
+import { requireFirebaseAuth, type FirebaseAuthRequest } from './src/middleware/auth.ts';
 import type {
   AdminDriverLookupResult,
   AdminNotification,
@@ -49,6 +53,15 @@ const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const SSE_TICKET_TTL_MS = 45 * 1000;
+
+function isSqlConfigured(): boolean {
+  return Boolean(
+    process.env.SQL_HOST &&
+      process.env.SQL_USER &&
+      process.env.SQL_PASSWORD &&
+      process.env.SQL_DB_NAME
+  );
+}
 
 interface SessionRecord {
   token: string;
@@ -1926,6 +1939,12 @@ app.use('/api', (req, res, next) => {
     return;
   }
 
+  // Cloud SQL API routes authenticate directly via Firebase ID Token middleware (requireFirebaseAuth)
+  if (reqPath.startsWith('/sql/')) {
+    void requireFirebaseAuth(req as FirebaseAuthRequest, res, next);
+    return;
+  }
+
   const session = getAuthSession(req);
   if (!session) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -2494,7 +2513,8 @@ app.get('/api/auth/whatsapp-otp/status', (_req, res) => {
     otpCodeLength: whatsappRuntimeConfig.otpCodeLength,
     otpExpiryMinutes: whatsappRuntimeConfig.otpExpiryMinutes,
     cloudApiConnected: isWhatsAppCloudApiConfigured(),
-    googleSignInEnabled: Boolean((process.env.GOOGLE_CLIENT_ID || '').trim()),
+    googleSignInEnabled: Boolean(FIREBASE_PROJECT_ID || (process.env.GOOGLE_CLIENT_ID || '').trim()),
+    firebaseEnabled: Boolean(FIREBASE_PROJECT_ID),
     businessNumber: whatsappRuntimeConfig.businessNumber,
     adminPhoneConfigured: Boolean(whatsappRuntimeConfig.adminWhatsAppPhone.trim()),
     templateConfigured: Boolean(whatsappRuntimeConfig.otpTemplateName.trim()),
@@ -2999,50 +3019,79 @@ app.post('/api/auth/user/register', (req, res) => {
 
 app.post('/api/auth/google', async (req, res) => {
   const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-  if (!googleClientId) {
+  if (!FIREBASE_PROJECT_ID && !googleClientId) {
     res.status(503).json({
       error: 'Google Sign-In is not configured on this server. Use WhatsApp OTP login or Rider registration.',
     });
     return;
   }
 
+  const firebaseIdToken = typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
   const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-  if (!idToken) {
-    res.status(401).json({ error: 'Verified Google ID token is required.' });
+  if (!firebaseIdToken && !idToken) {
+    res.status(401).json({ error: 'Verified Firebase or Google ID token is required.' });
     return;
   }
 
+  let verifiedUid = '';
   let verifiedEmail = '';
   let verifiedName = '';
-  try {
-    const verifyRes = await fetch(
-      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
-      { signal: AbortSignal.timeout(4000) }
-    );
-    if (!verifyRes.ok) {
-      res.status(401).json({ error: 'Invalid Google ID token.' });
+  if (firebaseIdToken) {
+    if (!FIREBASE_PROJECT_ID) {
+      res.status(503).json({ error: 'Firebase Authentication is not configured on this server.' });
       return;
     }
-    const tokenInfo = (await verifyRes.json()) as {
-      aud?: string;
-      email?: string;
-      email_verified?: string | boolean;
-      name?: string;
-    };
-    if (tokenInfo.aud !== googleClientId) {
-      res.status(401).json({ error: 'Google ID token audience mismatch.' });
+    try {
+      const fbClaims = await adminAuth.verifyIdToken(firebaseIdToken);
+      if (!fbClaims.email_verified || !fbClaims.email || !fbClaims.email.includes('@')) {
+        res.status(401).json({ error: 'Verified Firebase email address is required.' });
+        return;
+      }
+      verifiedUid = fbClaims.uid;
+      verifiedEmail = fbClaims.email.trim().toLowerCase().slice(0, 80);
+      verifiedName = (typeof fbClaims.name === 'string' && fbClaims.name.trim()
+        ? fbClaims.name.trim()
+        : verifiedEmail.split('@')[0]
+      ).slice(0, 60);
+    } catch {
+      res.status(401).json({ error: 'Failed to verify Firebase ID token.' });
       return;
     }
-    const isVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
-    if (!isVerified || !tokenInfo.email || !tokenInfo.email.includes('@')) {
-      res.status(401).json({ error: 'Verified Google email address is required.' });
+  } else {
+    if (!googleClientId) {
+      res.status(503).json({ error: 'Google OAuth client ID is not configured.' });
       return;
     }
-    verifiedEmail = tokenInfo.email.trim().toLowerCase().slice(0, 80);
-    verifiedName = (tokenInfo.name || verifiedEmail.split('@')[0]).trim().slice(0, 60);
-  } catch {
-    res.status(401).json({ error: 'Failed to verify Google ID token.' });
-    return;
+    try {
+      const verifyRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (!verifyRes.ok) {
+        res.status(401).json({ error: 'Invalid Google ID token.' });
+        return;
+      }
+      const tokenInfo = (await verifyRes.json()) as {
+        aud?: string;
+        email?: string;
+        email_verified?: string | boolean;
+        name?: string;
+      };
+      if (tokenInfo.aud !== googleClientId) {
+        res.status(401).json({ error: 'Google ID token audience mismatch.' });
+        return;
+      }
+      const isVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
+      if (!isVerified || !tokenInfo.email || !tokenInfo.email.includes('@')) {
+        res.status(401).json({ error: 'Verified Google email address is required.' });
+        return;
+      }
+      verifiedEmail = tokenInfo.email.trim().toLowerCase().slice(0, 80);
+      verifiedName = (tokenInfo.name || verifiedEmail.split('@')[0]).trim().slice(0, 60);
+    } catch {
+      res.status(401).json({ error: 'Failed to verify Google ID token.' });
+      return;
+    }
   }
 
   const reqLat = Number(req.body?.lat);
@@ -3074,8 +3123,41 @@ app.post('/api/auth/google', async (req, res) => {
     user.homeLocation = { lat: reqLat, lng: reqLng, label: reqArea.slice(0, 80) };
   }
 
+  if (isSqlConfigured() && verifiedUid) {
+    void getOrCreateUser({
+      uid: verifiedUid,
+      email: verifiedEmail,
+      name: user.name,
+      phone: user.phone,
+      homeCity: user.homeLocation.label,
+      walletBalance: user.walletBalance,
+    }).catch((err) => {
+      console.error('Cloud SQL user sync error:', err);
+    });
+  }
+
   const token = createSessionToken('user', user.id, user.name);
   res.json({ token, role: 'user', name: user.name });
+});
+
+app.get('/api/sql/me', async (req: FirebaseAuthRequest, res) => {
+  const fbUser = req.firebaseUser;
+  if (!fbUser?.uid || !fbUser.email) {
+    res.status(401).json({ error: 'Unauthorized: Firebase session required.' });
+    return;
+  }
+  try {
+    const dbUser = await getOrCreateUser({
+      uid: fbUser.uid,
+      email: fbUser.email,
+      name: typeof fbUser.name === 'string' ? fbUser.name : undefined,
+    });
+    const userRides = await getUserRidesByUid(fbUser.uid);
+    res.json({ user: dbUser, rides: userRides.map((r) => r.ride) });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Database query failed.';
+    res.status(500).json({ error: msg });
+  }
 });
 
 app.get('/api/auth/admin/status', (_req, res) => {
@@ -3415,6 +3497,11 @@ app.post('/api/user/rides/book', requireRole('user'), (req, res) => {
   };
 
   ridesList.unshift(newRide);
+  if (isSqlConfigured()) {
+    void upsertRideRecord(user.id, user.email, user.name, newRide).catch((err) => {
+      console.error('Cloud SQL ride sync error:', err);
+    });
+  }
   broadcastEvent('state_update');
   res.json(getUserState(user.id));
 });
@@ -5048,6 +5135,11 @@ app.post('/api/admin/fares', requireRole('admin'), (req, res) => {
   if (Number.isFinite(Number(totoPerKm)) && Number(totoPerKm) >= 5) fareConfig.totoPerKm = Number(totoPerKm);
   if (Number.isFinite(Number(carPerKm)) && Number(carPerKm) >= 8) fareConfig.carPerKm = Number(carPerKm);
   if (Number.isFinite(Number(parcelPerKm)) && Number(parcelPerKm) >= 5) fareConfig.parcelPerKm = Number(parcelPerKm);
+  if (isSqlConfigured()) {
+    void upsertFareSettings(fareConfig).catch((err) => {
+      console.error('Cloud SQL fare sync error:', err);
+    });
+  }
   broadcastEvent('state_update');
   res.json(getAdminState());
 });
@@ -5588,7 +5680,13 @@ app.use('/api', (_req, res) => {
 // ---------- Vite Dev / Production Static Serving ----------
 
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distPath, 'index.html');
+  const isProdStart =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distIndexPath));
+
+  if (!isProdStart) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -5596,10 +5694,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndexPath);
     });
   }
 

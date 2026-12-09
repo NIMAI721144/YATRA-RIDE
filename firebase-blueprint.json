@@ -1,0 +1,401 @@
+{
+  "entities": {
+    "UserProfileDoc": {
+      "title": "UserProfileDoc",
+      "description": "Publicly scoped non-PII Rider profile metadata and ride preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Rider display name."
+        },
+        "homeCity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Primary service city or area name."
+        },
+        "preferredVehicle": {
+          "type": "string",
+          "enum": ["bike", "toto", "car", "parcel"],
+          "maxLength": 10,
+          "description": "Default vehicle type selected by the user."
+        },
+        "walletBalanceSnapshot": {
+          "type": "number",
+          "description": "Latest synced wallet balance snapshot in INR."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "homeCity",
+        "preferredVehicle",
+        "walletBalanceSnapshot",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfoDoc": {
+      "title": "UserPrivateInfoDoc",
+      "description": "Strictly isolated Rider PII (email, phone, saved home/office labels).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified email address of the user."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Linked mobile phone number."
+        },
+        "homeLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Saved home address label."
+        },
+        "officeLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Saved office or work address label."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "phone",
+        "homeLabel",
+        "officeLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedRideDoc": {
+      "title": "SavedRideDoc",
+      "description": "Cloud-synced ride receipt and booking summary owned by a Rider.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Ride document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning Rider."
+        },
+        "vehicleType": {
+          "type": "string",
+          "enum": ["bike", "toto", "car", "parcel"],
+          "maxLength": 10,
+          "description": "Vehicle category for the trip."
+        },
+        "pickupLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Pickup location label."
+        },
+        "dropLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Drop-off location label."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Route distance in kilometers."
+        },
+        "fare": {
+          "type": "number",
+          "description": "Final fare in INR."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["upi", "cash", "wallet"],
+          "maxLength": 10,
+          "description": "Payment mode used."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PENDING_DRIVER",
+            "ACCEPTED",
+            "ARRIVED",
+            "IN_PROGRESS",
+            "COMPLETED",
+            "SCHEDULED",
+            "CANCELLED"
+          ],
+          "maxLength": 20,
+          "description": "Trip lifecycle status."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Optional rider rating (1-5)."
+        },
+        "feedbackTag": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional feedback tag."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "vehicleType",
+        "pickupLabel",
+        "dropLabel",
+        "distanceKm",
+        "fare",
+        "paymentMethod",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RideFeedbackDoc": {
+      "title": "RideFeedbackDoc",
+      "description": "Rider trip rating and feedback anchored to an existing SavedRideDoc.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Feedback record ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the Rider."
+        },
+        "rideId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Referenced SavedRideDoc ID."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star rating between 1 and 5."
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Rider feedback note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "rideId",
+        "rating",
+        "comment",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecordDoc": {
+      "title": "AdminRecordDoc",
+      "description": "Trusted administrator directory record for Firestore RBAC verification.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the admin."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Verified administrator email."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "maxLength": 10,
+          "description": "Role tag."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "FareTemplateDoc": {
+      "title": "FareTemplateDoc",
+      "description": "Admin-published YATRA fare rate card synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Template document identifier (e.g. active)."
+        },
+        "bikeBase": { "type": "number", "description": "Bike base fare." },
+        "bikePerKm": { "type": "number", "description": "Bike per-km rate." },
+        "totoBase": { "type": "number", "description": "Toto base fare." },
+        "totoPerKm": { "type": "number", "description": "Toto per-km rate." },
+        "carBase": { "type": "number", "description": "Car base fare." },
+        "carPerKm": { "type": "number", "description": "Car per-km rate." },
+        "parcelBase": { "type": "number", "description": "Parcel base fare." },
+        "parcelPerKm": { "type": "number", "description": "Parcel per-km rate." },
+        "noSurge": { "type": "boolean", "description": "Zero-surge guarantee flag." },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID that updated the fare template."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "bikeBase",
+        "bikePerKm",
+        "totoBase",
+        "totoPerKm",
+        "carBase",
+        "carPerKm",
+        "parcelBase",
+        "parcelPerKm",
+        "noSurge",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfileDoc" },
+      "description": "Rider non-PII profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfoDoc" },
+      "description": "Isolated PII sub-document strictly restricted to the owning Rider or Admin."
+    },
+    "/users/{userId}/savedRides/{rideId}": {
+      "schema": { "$ref": "#/entities/SavedRideDoc" },
+      "description": "Cloud-synced Rider trip receipts scoped under the owning Rider."
+    },
+    "/users/{userId}/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/RideFeedbackDoc" },
+      "description": "Cloud-synced Rider feedback tied atomically to an existing SavedRideDoc."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecordDoc" },
+      "description": "Trusted administrator lookup records."
+    },
+    "/fareTemplates/{fareId}": {
+      "schema": { "$ref": "#/entities/FareTemplateDoc" },
+      "description": "Admin-managed fare rate cards readable by authenticated users."
+    }
+  }
+}

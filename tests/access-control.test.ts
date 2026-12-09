@@ -127,6 +127,7 @@ describe('YATRA Server Access Control & Authorization Regression Suite', () => {
       ['POST', '/api/sos'],
       ['POST', '/api/rides/YTR-1081/chat'],
       ['POST', '/api/auth/sse-ticket'],
+      ['GET', '/api/sql/me'],
       ['GET', '/api/stream'],
       ['GET', '/api/stream?role=admin'],
       ['GET', '/api/nonexistent-endpoint-check'],
@@ -144,12 +145,19 @@ describe('YATRA Server Access Control & Authorization Regression Suite', () => {
   });
 
   test('Blocks Google auth bypass, unregistered phone takeover, and cross-role OTP replay', async () => {
-    // Google endpoint without configured GOOGLE_CLIENT_ID or verified token must deny access
+    // Google endpoint without verified token must deny access
     const googleRes = await apiJson(baseUrl, '/api/auth/google', {
       method: 'POST',
       body: { email: 'attacker@evil.test', name: 'Attacker' },
     });
     assert.ok(googleRes.status === 503 || googleRes.status === 401);
+
+    // Forged Firebase ID token must always be rejected with 401
+    const forgedFbRes = await apiJson(baseUrl, '/api/auth/google', {
+      method: 'POST',
+      body: { firebaseIdToken: 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImZha2UifQ.eyJlbWFpbCI6ImF0dGFja2VyQGV2aWwudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlfQ.ZmFrZXNpZw' },
+    });
+    assert.equal(forgedFbRes.status, 401);
 
     // Unregistered mobile number cannot request login OTP or verify into primary account
     const unregOtp = await apiJson(baseUrl, '/api/auth/request-otp', {

@@ -4,6 +4,7 @@ import { t } from './i18n';
 import type { AppLang, PortalRole } from './types';
 import { openAuthenticatedStream } from './utils/openAuthenticatedStream';
 import { AuthGate } from './components/AuthGate';
+import { useFirebase } from './components/FirebaseContext';
 import { UserPortal } from './components/UserPortal';
 import { DriverPortal } from './components/DriverPortal';
 import { AdminPortal } from './components/AdminPortal';
@@ -16,6 +17,7 @@ interface RoleSession {
 }
 
 export default function App() {
+  const { signOutFirebase } = useFirebase();
   const [lang, setLang] = useState<AppLang>('en');
   const [activeRole, setActiveRole] = useState<PortalRole>('user');
   const [sessions, setSessions] = useState<Partial<Record<PortalRole, RoleSession>>>({});
@@ -42,7 +44,10 @@ export default function App() {
       delete next[role];
       return next;
     });
-  }, []);
+    if (role === 'user') {
+      void signOutFirebase().catch(() => {});
+    }
+  }, [signOutFirebase]);
 
   const activeSession = sessions[activeRole];
 

@@ -1,0 +1,345 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny global catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShortId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'nimaimana645@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints (synchronized with firebase-blueprint.json) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'homeCity', 'preferredVehicle',
+          'walletBalanceSnapshot', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'homeCity', 'preferredVehicle',
+          'walletBalanceSnapshot', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.homeCity is string && data.homeCity.size() >= 1 && data.homeCity.size() <= 80
+        && data.preferredVehicle in ['bike', 'toto', 'car', 'parcel']
+        && data.walletBalanceSnapshot is number && data.walletBalanceSnapshot >= 0 && data.walletBalanceSnapshot <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'phone', 'homeLabel', 'officeLabel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'homeLabel', 'officeLabel', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.phone is string && data.phone.size() <= 24
+        && data.homeLabel is string && data.homeLabel.size() >= 1 && data.homeLabel.size() <= 120
+        && data.officeLabel is string && data.officeLabel.size() >= 1 && data.officeLabel.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedRide(data, userId, rideId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'vehicleType', 'pickupLabel', 'dropLabel',
+          'distanceKm', 'fare', 'paymentMethod', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'vehicleType', 'pickupLabel', 'dropLabel',
+          'distanceKm', 'fare', 'paymentMethod', 'status', 'rating',
+          'feedbackTag', 'createdAt', 'updatedAt'
+        ])
+        && isValidShortId(data.id)
+        && data.id == rideId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.vehicleType in ['bike', 'toto', 'car', 'parcel']
+        && data.pickupLabel is string && data.pickupLabel.size() >= 1 && data.pickupLabel.size() <= 140
+        && data.dropLabel is string && data.dropLabel.size() >= 1 && data.dropLabel.size() <= 140
+        && data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 5000
+        && data.fare is number && data.fare >= 0 && data.fare <= 200000
+        && data.paymentMethod in ['upi', 'cash', 'wallet']
+        && data.status in [
+          'PENDING_DRIVER', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS',
+          'COMPLETED', 'SCHEDULED', 'CANCELLED'
+        ]
+        && (!('rating' in data) || (data.rating is number && data.rating >= 1 && data.rating <= 5))
+        && (!('feedbackTag' in data) || (data.feedbackTag is string && data.feedbackTag.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRideFeedback(data, userId, feedbackId) {
+      return data.keys().hasAll(['id', 'ownerId', 'rideId', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'rideId', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && isValidShortId(data.id)
+        && data.id == feedbackId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidShortId(data.rideId)
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == adminId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFareTemplate(data, fareId) {
+      return data.keys().hasAll([
+          'id', 'bikeBase', 'bikePerKm', 'totoBase', 'totoPerKm',
+          'carBase', 'carPerKm', 'parcelBase', 'parcelPerKm',
+          'noSurge', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'bikeBase', 'bikePerKm', 'totoBase', 'totoPerKm',
+          'carBase', 'carPerKm', 'parcelBase', 'parcelPerKm',
+          'noSurge', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidShortId(data.id)
+        && data.id == fareId
+        && data.bikeBase is number && data.bikeBase >= 0 && data.bikeBase <= 10000
+        && data.bikePerKm is number && data.bikePerKm >= 0 && data.bikePerKm <= 10000
+        && data.totoBase is number && data.totoBase >= 0 && data.totoBase <= 10000
+        && data.totoPerKm is number && data.totoPerKm >= 0 && data.totoPerKm <= 10000
+        && data.carBase is number && data.carBase >= 0 && data.carBase <= 10000
+        && data.carPerKm is number && data.carPerKm >= 0 && data.carPerKm <= 10000
+        && data.parcelBase is number && data.parcelBase >= 0 && data.parcelBase <= 10000
+        && data.parcelPerKm is number && data.parcelPerKm >= 0 && data.parcelPerKm <= 10000
+        && data.noSurge is bool
+        && isValidId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Non-PII Profile (/users/{userId})
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isOwner(userId);
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'homeCity', 'preferredVehicle', 'walletBalanceSnapshot', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // 2. Strictly Isolated PII Sub-Document (/users/{userId}/private/info)
+      match /private/{docId} {
+        allow get: if docId == 'info' && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if docId == 'info'
+          && isVerified()
+          && isValidId(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if docId == 'info'
+          && isVerified()
+          && isValidId(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'phone', 'homeLabel', 'officeLabel', 'updatedAt'
+            ]))
+          );
+
+        allow delete: if docId == 'info' && isValidId(userId) && isAdmin();
+      }
+
+      // 3. Rider Saved Rides (/users/{userId}/savedRides/{rideId})
+      match /savedRides/{rideId} {
+        allow get: if isValidId(userId) && isValidShortId(rideId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidShortId(rideId)
+          && isValidSavedRide(incoming(), userId, rideId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidShortId(rideId)
+          && isValidSavedRide(incoming(), userId, rideId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            isAdmin() ||
+            (
+              isOwner(userId) && (
+                // Action: Active trip status progression (locked once terminal)
+                (
+                  !(existing().status in ['COMPLETED', 'CANCELLED'])
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                ) ||
+                // Action: Rate a completed ride without altering fare/status/route
+                (
+                  existing().status == 'COMPLETED'
+                  && incoming().status == 'COMPLETED'
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'feedbackTag', 'updatedAt'])
+                )
+              )
+            )
+          );
+
+        allow delete: if isValidId(userId) && isValidShortId(rideId) && isAdmin();
+      }
+
+      // 4. Rider Ride Feedback (/users/{userId}/feedback/{feedbackId})
+      match /feedback/{feedbackId} {
+        allow get: if isValidId(userId) && isValidShortId(feedbackId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidShortId(feedbackId)
+          && isValidRideFeedback(incoming(), userId, feedbackId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && exists(/databases/$(database)/documents/users/$(userId)/savedRides/$(incoming().rideId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidShortId(feedbackId)
+          && isValidRideFeedback(incoming(), userId, feedbackId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().rideId == existing().rideId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin();
+
+        allow delete: if isValidId(userId) && isValidShortId(feedbackId) && isAdmin();
+      }
+    }
+
+    // 5. Admins Directory (/admins/{adminId})
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // 6. Fare Rate Templates (/fareTemplates/{fareId})
+    match /fareTemplates/{fareId} {
+      allow get: if isValidShortId(fareId) && isVerified();
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidShortId(fareId)
+        && isValidFareTemplate(incoming(), fareId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidShortId(fareId)
+        && isValidFareTemplate(incoming(), fareId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow delete: if isValidShortId(fareId) && isAdmin();
+    }
+  }
+}

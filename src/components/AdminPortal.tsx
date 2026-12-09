@@ -41,7 +41,9 @@ import type {
   SosAlert,
   VehicleType,
 } from '../types';
+import { syncFareTemplateToFirestore } from '../utils/firestoreSync';
 import { openAuthenticatedStream } from '../utils/openAuthenticatedStream';
+import { useFirebase } from './FirebaseContext';
 import { RatingsFeedbackPanel } from './RatingsFeedbackPanel';
 import { YatraMap, type MapMarkerItem } from './YatraMap';
 
@@ -55,6 +57,7 @@ interface AdminPortalProps {
 type AdminTab = 'overview' | 'ratings' | 'kyc' | 'daily15' | 'drivers' | 'comms' | 'whatsapp';
 
 export function AdminPortal({ lang, token, refreshTick, onSessionExpired }: AdminPortalProps) {
+  const { authReady, firebaseUser } = useFirebase();
   const [state, setState] = useState<AdminPortalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -518,7 +521,13 @@ export function AdminPortal({ lang, token, refreshTick, onSessionExpired }: Admi
       }),
     });
     if (res.ok) {
-      setState((await res.json()) as AdminPortalState);
+      const updatedState = (await res.json()) as AdminPortalState;
+      setState(updatedState);
+      if (authReady && firebaseUser?.emailVerified) {
+        void syncFareTemplateToFirestore(updatedState.fares).catch((err) => {
+          console.error('Fare template Firestore sync error:', err);
+        });
+      }
       setNotice('Fare rates updated across Rider and Captain apps!');
     }
   };

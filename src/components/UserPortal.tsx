@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Car,
   CheckCircle2,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
@@ -46,7 +47,14 @@ import type {
   VehicleType,
 } from '../types';
 import { detectLiveLocation, reverseGeocodeCoords } from '../utils/detectCaptainArea';
+import {
+  loadSavedRidesFromFirestore,
+  syncRideFeedbackToFirestore,
+  syncSavedRidesToFirestore,
+  syncUserProfileToFirestore,
+} from '../utils/firestoreSync';
 import { openAuthenticatedStream } from '../utils/openAuthenticatedStream';
+import { useFirebase } from './FirebaseContext';
 import { PlaceSearchInput } from './PlaceSearchInput';
 import { YatraMap, type MapMarkerItem } from './YatraMap';
 
@@ -58,6 +66,8 @@ interface UserPortalProps {
 }
 
 export function UserPortal({ lang, token, refreshTick, onSessionExpired }: UserPortalProps) {
+  const { authReady, firebaseUser, signInWithGoogle } = useFirebase();
+  const [cloudSyncedCount, setCloudSyncedCount] = useState<number | null>(null);
   const [state, setState] = useState<UserPortalState | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -661,17 +671,41 @@ export function UserPortal({ lang, token, refreshTick, onSessionExpired }: UserP
 
   const handleSubmitRating = async () => {
     if (!ratingTarget) return;
-    await fetch(`/api/user/rides/${ratingTarget.id}/rate`, {
+    const ratedRide = ratingTarget;
+    const stars = ratingStars;
+    const tag = feedbackTag;
+    await fetch(`/api/user/rides/${ratedRide.id}/rate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ rating: ratingStars, tipAmount, feedbackTag }),
+      body: JSON.stringify({ rating: stars, tipAmount, feedbackTag: tag }),
     });
+    if (authReady && firebaseUser?.emailVerified) {
+      await syncSavedRidesToFirestore([{ ...ratedRide, rating: stars, feedbackTag: tag }]).catch((err) => {
+        setError(err instanceof Error ? err.message : 'Cloud sync failed.');
+      });
+      await syncRideFeedbackToFirestore(ratedRide.id, stars, tag || 'Rated via YATRA').catch(() => {});
+    }
     setRatingTarget(null);
     setTipAmount(0);
     setFeedbackTag('Safe Driving');
     setNotice('Rating and tip recorded. Thank you!');
     void fetchUserState();
   };
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.emailVerified || !state?.user) return;
+    const recentRides = [...(state.activeRide ? [state.activeRide] : []), ...(state.history ?? [])];
+    void (async () => {
+      try {
+        await syncUserProfileToFirestore(state.user, vehicleType);
+        await syncSavedRidesToFirestore(recentRides);
+        const cloudRides = await loadSavedRidesFromFirestore();
+        setCloudSyncedCount(cloudRides.length);
+      } catch (err) {
+        console.error(err);
+      }
+    })();
+  }, [authReady, firebaseUser, state?.user, state?.activeRide, state?.history, vehicleType]);
 
   const handleSendSupportMessage = async (overrideText?: string) => {
     const text = (overrideText ?? supportText).trim();
@@ -896,6 +930,38 @@ export function UserPortal({ lang, token, refreshTick, onSessionExpired }: UserP
             <Bell className="h-4 w-4 text-[#0F2A5F]" />
             <span>{state.broadcasts.length}</span>
           </button>
+
+          {authReady && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!firebaseUser) {
+                  void signInWithGoogle()
+                    .then(() => setNotice('Connected to Firebase Cloud Sync!'))
+                    .catch(() => setError('Could not connect Firebase Google Sync.'));
+                } else {
+                  void loadSavedRidesFromFirestore()
+                    .then((items) => {
+                      setCloudSyncedCount(items.length);
+                      setNotice(`Firebase Cloud Sync active (${items.length} trips backed up).`);
+                    })
+                    .catch((err) => setError(err instanceof Error ? err.message : 'Cloud read error'));
+                }
+              }}
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                firebaseUser?.emailVerified
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Cloud className="h-4 w-4" />
+              <span>
+                {firebaseUser?.emailVerified
+                  ? `Cloud Sync${cloudSyncedCount !== null ? ` (${cloudSyncedCount})` : ''}`
+                  : 'Sync with Google'}
+              </span>
+            </button>
+          )}
 
           <div className="flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">
             <User className="h-4 w-4 text-slate-500" />
